@@ -1,0 +1,22 @@
+{
+  "name": "codia-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Codia Authentication, Dodo Payments Billing, and Signed Entitlement Backend API",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "node server.js",
+    "migrate": "node db/migrate.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "codia": "file:../Codia",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jose": "^5.9.6",
+    "pg": "^8.13.1"
+  }
+}
