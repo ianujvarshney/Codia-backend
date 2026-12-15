@@ -15,6 +15,7 @@ function createAiRouter({
   quotaService,
   aiProviderService,
   historyService = null,
+  contextService = null,
   preAuthRateLimit,
   logger = null,
 }) {
@@ -123,10 +124,24 @@ function createAiRouter({
       reservedRequestId = reservation.requestId;
       const startedAtMs = Date.now();
 
+      let effectiveSystemPrompt = systemPrompt;
+      if (
+        contextService &&
+        typeof contextService.getPromptInjectionBlock === 'function' &&
+        reservation.features?.resume_profile === true
+      ) {
+        const cloudBlock = await contextService.getPromptInjectionBlock(req.auth.userId).catch(() => '');
+        if (cloudBlock) {
+          effectiveSystemPrompt = effectiveSystemPrompt
+            ? `${effectiveSystemPrompt}\n\n${cloudBlock}`.slice(0, 32_000)
+            : cloudBlock.slice(0, 32_000);
+        }
+      }
+
       const aiResult = await aiProviderService.generateAnswer({
         provider: resolvedProvider.provider,
         prompt,
-        systemPrompt,
+        systemPrompt: effectiveSystemPrompt,
         messages: body.messages,
         image,
         maxTokens: body.maxTokens,

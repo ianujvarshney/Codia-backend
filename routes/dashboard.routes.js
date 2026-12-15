@@ -9,7 +9,7 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function createDashboardRouter({ requireAuth, historyService, sessionService = null, preAuthRateLimit }) {
+function createDashboardRouter({ requireAuth, historyService, sessionService = null, contextService = null, preAuthRateLimit }) {
   const router = express.Router();
   const ipRateLimit = preAuthRateLimit || createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-ip' });
   const userRateLimit = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-user' });
@@ -174,6 +174,41 @@ function createDashboardRouter({ requireAuth, historyService, sessionService = n
         }
         const deleteItems = String(req.query?.deleteItems || '').toLowerCase() === 'true';
         const result = await sessionService.deleteSession(req.auth.userId, req.params.sessionId, { deleteItems });
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+  }
+
+  if (contextService) {
+    router.get('/context', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        const result = await contextService.getUserAiContext(req.auth.userId);
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    const handleUpsertContext = async (req, res, next) => {
+      try {
+        if (!isPlainObject(req.body)) {
+          throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+        }
+        const result = await contextService.upsertUserAiContext(req.auth.userId, req.body);
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    };
+
+    router.put('/context', ipRateLimit, requireAuth, userRateLimit, handleUpsertContext);
+    router.patch('/context', ipRateLimit, requireAuth, userRateLimit, handleUpsertContext);
+
+    router.delete('/context', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        const result = await contextService.clearUserAiContext(req.auth.userId);
         return res.json(result);
       } catch (err) {
         return next(err);

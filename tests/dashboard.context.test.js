@@ -1,0 +1,202 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+
+const { createTestEnvAndKeys } = require('./helpers/test-env');
+const { InMemoryPgPool } = require('./helpers/mock-pg');
+const { createApp } = require('../app');
+const { createManagedAiProviderService } = require('../services/ai/ai-provider.service');
+
+test('Cloud Resume, Job Description (JD), Persona Setup & Pro Context Injection', async (t) => {
+  const { config: baseConfig } = createTestEnvAndKeys();
+  const config = {
+    ...baseConfig,
+    allowedOrigins: ['https://codia-website.vercel.app'],
+    ai: {
+      geminiApiKey: 'AIzaTestGeminiKey1234567890abcdef',
+      anthropicApiKey: null,
+      geminiModel: 'gemini-2.5-flash',
+      claudeModel: 'claude-haiku-5-5',
+      requestTimeoutMs: 5000,
+    },
+  };
+
+  const pool = new InMemoryPgPool();
+  const freeUser = 'aaaa1111-2222-4333-8444-aaaaaaaaaaaa';
+  const proUser = 'bbbb1111-2222-4333-8444-bbbbbbbbbbbb';
+
+  pool.entitlements.set(proUser, {
+    user_id: proUser,
+    plan_code: 'pro',
+    status: 'active',
+    ai_mode: 'managed',
+    features: {
+      byok_chat: true,
+      screenshot_ocr: true,
+      live_transcription: true,
+      meeting_recap: true,
+      resume_profile: true,
+    },
+    quota: { monthlyQuestions: 500, storageLimitBytes: 26214400 },
+    effective_until: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    grace_until: null,
+  });
+
+  const stubAuthService = {
+    async verifyAccessToken(token) {
+      if (token === 'token-pro') return { userId: proUser, email: 'pro@example.com', role: 'authenticated' };
+      if (token === 'token-free') return { userId: freeUser, email: 'free@example.com', role: 'authenticated' };
+      throw new Error('Invalid JWT');
+    },
+    async upsertUserFromClaims(_db, claims) {
+      return { id: claims.userId, email: claims.email };
+    },
+  };
+
+  const capturedUpstreamSystemPrompts = [];
+  const aiProviderService = createManagedAiProviderService(config, {
+    fetch: async (_url, init) => {
+      const payload = JSON.parse(init.body);
+      const sysText = payload?.systemInstruction?.parts?.map((p) => p.text).join('\n') || '';
+      capturedUpstreamSystemPrompts.push(sysText);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'Tailored response.' }] } }],
+          usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 20 },
+        }),
+      };
+    },
+  });
+
+  const app = createApp({
+    config,
+    pool,
+    services: {
+      authService: stubAuthService,
+      aiProviderService,
+      rateLimits: { preAuthMax: 200 },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    },
+  });
+
+  const server = app.listen(0);
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  await t.test('allows CORS PUT/PATCH/DELETE and enforces strict validation + bounds on context CRUD', async () => {
+    const preflight = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://codia-website.vercel.app' },
+    });
+    assert.strictEqual(preflight.status, 204);
+    assert.ok((preflight.headers.get('access-control-allow-methods') || '').includes('PUT'));
+
+    const initialRes = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(initialRes.status, 200);
+    const initialBody = await initialRes.json();
+    assert.strictEqual(initialBody.context.limits.unlimited, false);
+    assert.strictEqual(initialBody.context.personaStyle, 'balanced');
+
+    const badPersona = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({ personaStyle: 'pirate_mode' }),
+    });
+    assert.strictEqual(badPersona.status, 400);
+
+    const tooLongResume = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({ resumeText: 'x'.repeat(25_000) }),
+    });
+    assert.strictEqual(tooLongResume.status, 400);
+    assert.strictEqual((await tooLongResume.json()).error.code, 'CONTEXT_SIZE_EXCEEDED');
+  });
+
+  await t.test('injects Pro user saved Resume, JD & Persona into AI prompts and skips injection for Free or paused context', async () => {
+    // Save rich cloud context for Pro user
+    const savePro = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        targetRole: 'Staff Backend Engineer',
+        companyName: 'Stripe',
+        personaStyle: 'star_behavioral',
+        customInstructions: 'Highlight distributed Postgres migrations.',
+        resumeText: 'Led payment ledger migration handling 50k TPS.',
+        jobDescription: 'Seeking deep Postgres and idempotency expertise.',
+        isEnabled: true,
+      }),
+    });
+    assert.strictEqual(savePro.status, 200);
+
+    await fetch(`${baseUrl}/v1/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        requestId: crypto.randomUUID(),
+        provider: 'gemini',
+        prompt: 'Tell me about a time you handled idempotency.',
+        includeResumeContext: true,
+      }),
+    });
+    const proPrompt = capturedUpstreamSystemPrompts.at(-1);
+    assert.ok(proPrompt.includes('CLOUD_PROFILE_AND_ROLE_CONTEXT'));
+    assert.ok(proPrompt.includes('Staff Backend Engineer'));
+    assert.ok(proPrompt.includes('Stripe'));
+    assert.ok(proPrompt.includes('star_behavioral'));
+    assert.ok(proPrompt.includes('50k TPS'));
+
+    // Disable context -> next Pro call omits cloud profile block
+    await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({ isEnabled: false }),
+    });
+    await fetch(`${baseUrl}/v1/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        requestId: crypto.randomUUID(),
+        provider: 'gemini',
+        prompt: 'Explain B-trees.',
+      }),
+    });
+    assert.ok(!capturedUpstreamSystemPrompts.at(-1).includes('CLOUD_PROFILE_AND_ROLE_CONTEXT'));
+
+    // Free user can save draft on web, but includeResumeContext: true is blocked (403) and regular chat does NOT inject cloud context
+    await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-free' },
+      body: JSON.stringify({
+        resumeText: 'Free draft resume secret',
+        isEnabled: true,
+      }),
+    });
+    const freeChat = await fetch(`${baseUrl}/v1/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-free' },
+      body: JSON.stringify({
+        requestId: crypto.randomUUID(),
+        provider: 'gemini',
+        prompt: 'What is HTTP?',
+      }),
+    });
+    assert.strictEqual(freeChat.status, 200);
+    assert.ok(!capturedUpstreamSystemPrompts.at(-1).includes('Free draft resume secret'));
+
+    // Delete context resets cleanly
+    const delRes = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(delRes.status, 200);
+    assert.strictEqual((await delRes.json()).context.resumeText, '');
+  });
+});

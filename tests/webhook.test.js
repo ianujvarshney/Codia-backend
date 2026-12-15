@@ -523,7 +523,7 @@ test('Dodo Webhook Raw Signature Verification, Idempotency & Subscription Transi
     assert.strictEqual(pool.subscriptions.get('sub_eq_2').plan_id, 2);
   });
 
-  await t.test('reconciles unresolved checkout attempts strictly on exact UUID match and discovers migrations 001..008 in order', async () => {
+  await t.test('reconciles unresolved checkout attempts strictly on exact UUID match and discovers migrations 001..009 in order', async () => {
     const fs = require('node:fs');
     const path = require('node:path');
     const migrations = fs.readdirSync(path.join(__dirname, '../db/migrations')).filter((f) => f.endsWith('.sql')).sort();
@@ -536,6 +536,7 @@ test('Dodo Webhook Raw Signature Verification, Idempotency & Subscription Transi
       '006_managed_ai_quotas.sql',
       '007_history_storage_and_offers.sql',
       '008_sessions_and_recaps.sql',
+      '009_user_ai_context.sql',
     ]);
 
     const attemptUser = 'eeeeeeee-1111-4111-8111-111111111111';

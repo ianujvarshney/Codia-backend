@@ -25,6 +25,7 @@ class InMemoryPgPool {
     this.userOfferGrants = [];
     this.aiHistoryItems = new Map();
     this.aiSessions = new Map();
+    this.userAiContext = new Map();
     this.nextHistoryId = 1;
     this.nextOfferGrantId = 1;
     this.txSnapshot = null;
@@ -46,6 +47,7 @@ class InMemoryPgPool {
       userOfferGrants: this.userOfferGrants.map((g) => ({ ...g })),
       aiHistoryItems: new Map(Array.from(this.aiHistoryItems.entries()).map(([k, v]) => [k, { ...v }])),
       aiSessions: new Map(Array.from(this.aiSessions.entries()).map(([k, v]) => [k, { ...v }])),
+      userAiContext: new Map(Array.from(this.userAiContext.entries()).map(([k, v]) => [k, { ...v }])),
       nextHistoryId: this.nextHistoryId,
       nextOfferGrantId: this.nextOfferGrantId,
     };
@@ -65,6 +67,7 @@ class InMemoryPgPool {
     this.userOfferGrants = snap.userOfferGrants;
     this.aiHistoryItems = snap.aiHistoryItems;
     this.aiSessions = snap.aiSessions;
+    this.userAiContext = snap.userAiContext;
     this.nextHistoryId = snap.nextHistoryId;
     this.nextOfferGrantId = snap.nextOfferGrantId;
   }
@@ -983,6 +986,33 @@ class InMemoryPgPool {
         }
       }
       return { rowCount: deletedRows.length, rows: deletedRows };
+    }
+
+    if (s.startsWith('SELECT user_id, resume_text, job_description, target_role, company_name, persona_style, custom_instructions, is_enabled, updated_at FROM user_ai_context WHERE user_id = $1')) {
+      const row = this.userAiContext.get(params[0]);
+      return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('INSERT INTO user_ai_context')) {
+      const [userId, resumeText, jobDescription, targetRole, companyName, personaStyle, customInstructions, isEnabled] = params;
+      const row = {
+        user_id: userId,
+        resume_text: resumeText,
+        job_description: jobDescription,
+        target_role: targetRole,
+        company_name: companyName,
+        persona_style: personaStyle,
+        custom_instructions: customInstructions,
+        is_enabled: Boolean(isEnabled),
+        updated_at: new Date().toISOString(),
+      };
+      this.userAiContext.set(userId, row);
+      return { rowCount: 1, rows: [{ ...row }] };
+    }
+
+    if (s.startsWith('DELETE FROM user_ai_context WHERE user_id = $1')) {
+      this.userAiContext.delete(params[0]);
+      return { rowCount: 1, rows: [] };
     }
 
     throw new Error(`Unhandled mock SQL query: ${s}`);
