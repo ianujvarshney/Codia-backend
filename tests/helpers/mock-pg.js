@@ -988,6 +988,25 @@ class InMemoryPgPool {
       return { rowCount: deletedRows.length, rows: deletedRows };
     }
 
+    if (s.startsWith('SELECT feature_key, skill, provider, content_bytes, latency_ms, is_starred, created_at FROM ai_history_items WHERE user_id = $1 AND created_at >= $2 ORDER BY created_at ASC')) {
+      const [userId, sinceIso] = params;
+      const sinceMs = Date.parse(sinceIso);
+      const rows = Array.from(this.aiHistoryItems.values())
+        .filter((it) => it.user_id === userId && Date.parse(it.created_at) >= sinceMs)
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+        .map((it) => ({ ...it }));
+      return { rowCount: rows.length, rows };
+    }
+
+    if (s.startsWith('SELECT COUNT(*)::int AS total_sessions FROM ai_sessions WHERE user_id = $1 AND last_activity_at >= $2')) {
+      const [userId, sinceIso] = params;
+      const sinceMs = Date.parse(sinceIso);
+      const total = Array.from(this.aiSessions.values())
+        .filter((sess) => sess.user_id === userId && Date.parse(sess.last_activity_at) >= sinceMs)
+        .length;
+      return { rowCount: 1, rows: [{ total_sessions: total }] };
+    }
+
     if (s.startsWith('SELECT user_id, resume_text, job_description, target_role, company_name, persona_style, custom_instructions, is_enabled, updated_at FROM user_ai_context WHERE user_id = $1')) {
       const row = this.userAiContext.get(params[0]);
       return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
