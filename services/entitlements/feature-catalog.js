@@ -30,6 +30,18 @@ const CANONICAL_PLAN_FEATURES = Object.freeze({
   team: PAID_FEATURE_MAP,
 });
 
+const PLAN_DEFAULT_QUOTAS = Object.freeze({
+  free: Object.freeze({ monthlyQuestions: 5, lifetimeLimit: true }),
+  pro: Object.freeze({ monthlyQuestions: 500, lifetimeLimit: false }),
+  team: Object.freeze({ monthlyQuestions: 2000, lifetimeLimit: false }),
+});
+
+function getDefaultQuotaForPlan(planCode) {
+  const normalized = typeof planCode === 'string' ? planCode.trim().toLowerCase() : 'free';
+  const preset = PLAN_DEFAULT_QUOTAS[normalized] || PLAN_DEFAULT_QUOTAS.free;
+  return { ...preset };
+}
+
 function createFreeFeatureMap() {
   return { ...FREE_FEATURE_MAP };
 }
@@ -54,6 +66,8 @@ module.exports = {
   FREE_FEATURE_MAP,
   PAID_FEATURE_MAP,
   CANONICAL_PLAN_FEATURES,
+  PLAN_DEFAULT_QUOTAS,
+  getDefaultQuotaForPlan,
   createFreeFeatureMap,
   createPaidFeatureMap,
   normalizeCanonicalFeatures,
