@@ -304,6 +304,7 @@ function createQuotaService({ pool, config }) {
       return {
         allowed: true,
         requestId,
+        features: snapshot.features,
         quota: {
           plan: snapshot.plan,
           limit: snapshot.limit,
