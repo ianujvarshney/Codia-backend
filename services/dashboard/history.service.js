@@ -713,10 +713,100 @@ function createHistoryService({ pool, quotaService }) {
     };
   }
 
+  async function getDashboardAnalytics(userId, rawQuery = {}, { nowMs = Date.now() } = {}) {
+    const allowedDays = new Set([7, 30, 90]);
+    const parsedDays = rawQuery.days === undefined || rawQuery.days === ''
+      ? 30
+      : Number.parseInt(String(rawQuery.days), 10);
+    if (!allowedDays.has(parsedDays)) {
+      throw new DashboardError('INVALID_FILTER', 'days must be 7, 30, or 90.', 400);
+    }
+
+    const sinceMs = nowMs - (parsedDays - 1) * 86_400_000;
+    const sinceStart = new Date(sinceMs);
+    sinceStart.setUTCHours(0, 0, 0, 0);
+    const sinceIso = sinceStart.toISOString();
+
+    const rowsRes = await pool.query(
+      `SELECT feature_key, skill, provider, content_bytes, latency_ms, is_starred, created_at
+       FROM ai_history_items
+       WHERE user_id = $1 AND created_at >= $2
+       ORDER BY created_at ASC`,
+      [userId, sinceIso]
+    );
+    const sessRes = await pool.query(
+      `SELECT COUNT(*)::int AS total_sessions
+       FROM ai_sessions
+       WHERE user_id = $1 AND last_activity_at >= $2`,
+      [userId, sinceIso]
+    );
+
+    const rows = rowsRes.rows || [];
+    const totalQuestions = rows.length;
+    let starredCount = 0;
+    let totalLatency = 0;
+    let totalContentBytes = 0;
+
+    const skillCounts = new Map();
+    const featureCounts = new Map();
+    const providerCounts = new Map();
+    const dayCounts = new Map();
+
+    for (let i = 0; i < parsedDays; i += 1) {
+      const dayDate = new Date(sinceStart.getTime() + i * 86_400_000).toISOString().slice(0, 10);
+      dayCounts.set(dayDate, 0);
+    }
+
+    for (const row of rows) {
+      if (row.is_starred) starredCount += 1;
+      totalLatency += Math.max(0, Number(row.latency_ms || 0));
+      totalContentBytes += Math.max(0, Number(row.content_bytes || 0));
+
+      const skillKey = typeof row.skill === 'string' && row.skill.trim() ? row.skill.trim() : 'general';
+      skillCounts.set(skillKey, (skillCounts.get(skillKey) || 0) + 1);
+
+      const featKey = row.feature_key || 'managed_chat';
+      featureCounts.set(featKey, (featureCounts.get(featKey) || 0) + 1);
+
+      const provKey = row.provider || 'gemini';
+      providerCounts.set(provKey, (providerCounts.get(provKey) || 0) + 1);
+
+      const dayKey = new Date(row.created_at).toISOString().slice(0, 10);
+      if (dayCounts.has(dayKey)) {
+        dayCounts.set(dayKey, dayCounts.get(dayKey) + 1);
+      }
+    }
+
+    const toBreakdownList = (map, labelField, limitCount = 8) => Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, limitCount)
+      .map(([key, count]) => ({
+        [labelField]: key,
+        count,
+        percentage: totalQuestions > 0 ? Number(((count / totalQuestions) * 100).toFixed(1)) : 0,
+      }));
+
+    return {
+      windowDays: parsedDays,
+      totals: {
+        totalQuestions,
+        starredCount,
+        avgLatencyMs: totalQuestions > 0 ? Math.round(totalLatency / totalQuestions) : 0,
+        totalContentBytes,
+        totalSessions: Number(sessRes.rows[0]?.total_sessions || 0),
+      },
+      bySkill: toBreakdownList(skillCounts, 'skill', 8),
+      byFeature: toBreakdownList(featureCounts, 'feature', 6),
+      byProvider: toBreakdownList(providerCounts, 'provider', 4),
+      dailyActivity: Array.from(dayCounts.entries()).map(([date, count]) => ({ date, count })),
+    };
+  }
+
   return {
     getStorageAndPreferenceState,
     saveInteractionIfEnabled,
     getDashboardOverview,
+    getDashboardAnalytics,
     listHistory,
     getHistoryItem,
     updateHistoryItem,

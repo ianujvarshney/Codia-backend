@@ -25,6 +25,15 @@ function createDashboardRouter({ requireAuth, historyService, sessionService = n
     }
   });
 
+  router.get('/analytics', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      const analytics = await historyService.getDashboardAnalytics(req.auth.userId, req.query || {});
+      return res.json(analytics);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
   router.get('/history', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
     try {
       const result = await historyService.listHistory(req.auth.userId, req.query || {});
