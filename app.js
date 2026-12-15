@@ -14,6 +14,7 @@ const { createQuotaService } = require('./services/ai/quota.service');
 const { createManagedAiProviderService } = require('./services/ai/ai-provider.service');
 const { createHistoryService } = require('./services/dashboard/history.service');
 const { createSessionService } = require('./services/dashboard/session.service');
+const { createContextService } = require('./services/dashboard/context.service');
 const { createHealthRouter } = require('./routes/health.routes');
 const { createAuthRouter } = require('./routes/auth.routes');
 const { createBillingRouter } = require('./routes/billing.routes');
@@ -37,6 +38,7 @@ function createApp({ config, pool, services = {} }) {
   const aiProviderService = services.aiProviderService || createManagedAiProviderService(config);
   const historyService = services.historyService || createHistoryService({ pool, quotaService });
   const sessionService = services.sessionService || createSessionService({ pool, quotaService, aiProviderService });
+  const contextService = services.contextService || createContextService({ pool });
 
   const requireAuth = createAuthMiddleware({ authService, pool });
   const preAuthRateLimit = createRateLimiter({
@@ -56,6 +58,7 @@ function createApp({ config, pool, services = {} }) {
     quotaService,
     aiProviderService,
     historyService,
+    contextService,
     preAuthRateLimit,
     logger,
   }));
@@ -66,7 +69,13 @@ function createApp({ config, pool, services = {} }) {
   app.use('/v1/auth', createAuthRouter({ requireAuth, preAuthRateLimit }));
   app.use('/v1/billing', createBillingRouter({ config, pool, requireAuth, dodoClient, preAuthRateLimit, logger }));
   app.use('/v1/entitlements', createEntitlementRouter({ requireAuth, entitlementService, preAuthRateLimit }));
-  app.use('/v1/dashboard', createDashboardRouter({ requireAuth, historyService, sessionService, preAuthRateLimit }));
+  app.use('/v1/dashboard', createDashboardRouter({
+    requireAuth,
+    historyService,
+    sessionService,
+    contextService,
+    preAuthRateLimit,
+  }));
   app.use('/v1/public', createPublicRouter({ sessionService, preAuthRateLimit }));
 
   app.use((_req, res) => {
