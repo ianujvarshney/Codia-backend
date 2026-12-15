@@ -10,11 +10,14 @@ const { createSupabaseAuthService } = require('./services/auth/supabase-auth.ser
 const { createDodoClient } = require('./services/billing/dodo-client.service');
 const { createWebhookService } = require('./services/billing/webhook.service');
 const { createEntitlementService } = require('./services/entitlements/entitlement.service');
+const { createQuotaService } = require('./services/ai/quota.service');
+const { createManagedAiProviderService } = require('./services/ai/ai-provider.service');
 const { createHealthRouter } = require('./routes/health.routes');
 const { createAuthRouter } = require('./routes/auth.routes');
 const { createBillingRouter } = require('./routes/billing.routes');
 const { createEntitlementRouter } = require('./routes/entitlement.routes');
 const { createWebhookRouter } = require('./routes/webhook.routes');
+const { createAiRouter } = require('./routes/ai.routes');
 
 function createApp({ config, pool, services = {} }) {
   const app = express();
@@ -26,6 +29,8 @@ function createApp({ config, pool, services = {} }) {
   const dodoClient = services.dodoClient || createDodoClient(config);
   const entitlementService = services.entitlementService || createEntitlementService({ pool, config });
   const webhookService = services.webhookService || createWebhookService({ pool, config, logger });
+  const quotaService = services.quotaService || createQuotaService({ pool, config });
+  const aiProviderService = services.aiProviderService || createManagedAiProviderService(config);
 
   const requireAuth = createAuthMiddleware({ authService, pool });
   const preAuthRateLimit = createRateLimiter({
@@ -38,6 +43,9 @@ function createApp({ config, pool, services = {} }) {
 
   // Mount raw-body webhook route BEFORE express.json() so HMAC verifies exact incoming bytes
   app.use('/v1/webhooks', createWebhookRouter({ webhookService }));
+
+  // Mount /v1/ai with its own bounded 6mb JSON limit for optional screenshots, keeping billing/auth strict at 32kb
+  app.use('/v1/ai', createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthRateLimit, logger }));
 
   app.use(express.json({ limit: '32kb' }));
 

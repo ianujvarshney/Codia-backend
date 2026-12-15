@@ -192,6 +192,19 @@ function loadConfig(env = process.env) {
   const webhookToleranceSeconds = parsePositiveInt(env.DODO_WEBHOOK_TOLERANCE_SECONDS, 'DODO_WEBHOOK_TOLERANCE_SECONDS', 300);
   const allowedOrigins = parseOriginList(env.ALLOWED_ORIGINS || '');
   const trustProxy = parseTrustProxy(env.TRUST_PROXY);
+  const geminiApiKey = typeof env.GEMINI_API_KEY === 'string' && env.GEMINI_API_KEY.trim()
+    ? env.GEMINI_API_KEY.trim()
+    : null;
+  const anthropicApiKey = typeof env.ANTHROPIC_API_KEY === 'string' && env.ANTHROPIC_API_KEY.trim()
+    ? env.ANTHROPIC_API_KEY.trim()
+    : null;
+  const geminiModel = (typeof env.GEMINI_MODEL === 'string' && env.GEMINI_MODEL.trim())
+    ? env.GEMINI_MODEL.trim()
+    : 'gemini-2.5-flash';
+  const claudeModel = (typeof env.CLAUDE_MODEL === 'string' && env.CLAUDE_MODEL.trim())
+    ? env.CLAUDE_MODEL.trim()
+    : 'claude-haiku-5-5';
+  const aiRequestTimeoutMs = parsePositiveInt(env.AI_REQUEST_TIMEOUT_MS, 'AI_REQUEST_TIMEOUT_MS', 45000);
 
   return Object.freeze({
     nodeEnv,
@@ -199,6 +212,13 @@ function loadConfig(env = process.env) {
     trustProxy,
     allowedOrigins,
     databaseUrl,
+    ai: Object.freeze({
+      geminiApiKey,
+      anthropicApiKey,
+      geminiModel,
+      claudeModel,
+      requestTimeoutMs: aiRequestTimeoutMs,
+    }),
     supabase: Object.freeze({
       url: supabaseUrl,
       issuer: `${supabaseUrl}/auth/v1`,
