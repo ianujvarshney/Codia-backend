@@ -347,5 +347,22 @@ test('Entitlement Generation, Ed25519 Signing, and Lifecycle Status Evaluation',
       productId: 'pdt_unknown_enterprise_999',
     });
     assert.strictEqual(unknownPlan, null);
+
+    // Non-numeric quota metadata (e.g. lifetimeLimit: false from migration 006) is stripped from signed token quota
+    const sanitized = resolveEffectiveEntitlementState(
+      {
+        plan_code: 'pro',
+        status: 'active',
+        ai_mode: 'managed',
+        features: { ...PAID_FEATURE_MAP },
+        quota: { monthlyQuestions: 500, lifetimeLimit: false },
+        effective_until: new Date(Date.now() + 86_400_000).toISOString(),
+        grace_until: null,
+      },
+      Date.now(),
+      3600,
+      86400
+    );
+    assert.deepStrictEqual(sanitized.quota, { monthlyQuestions: 500 });
   });
 });

@@ -18,6 +18,19 @@ function base64UrlDecode(segment) {
   return Buffer.from(segment, 'base64url');
 }
 
+function sanitizeTokenQuota(rawQuota) {
+  if (!rawQuota || typeof rawQuota !== 'object' || Array.isArray(rawQuota)) {
+    return {};
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(rawQuota)) {
+    if (v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
 function resolveEffectiveEntitlementState(row, nowMs, ttlSeconds, graceSeconds) {
   const issuedAt = nowMs;
   const defaultExpiresAt = issuedAt + ttlSeconds * 1000;
@@ -38,7 +51,7 @@ function resolveEffectiveEntitlementState(row, nowMs, ttlSeconds, graceSeconds) 
   let status = row.status || 'unlicensed';
   let plan = row.plan_code || 'free';
   let features = normalizeCanonicalFeatures(row.features);
-  let quota = row.quota && typeof row.quota === 'object' ? { ...row.quota } : {};
+  let quota = sanitizeTokenQuota(row.quota);
 
   const effectiveUntilMs = row.effective_until ? Date.parse(row.effective_until) : null;
   let graceUntilMs = row.grace_until ? Date.parse(row.grace_until) : null;

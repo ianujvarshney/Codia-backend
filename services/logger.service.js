@@ -5,6 +5,9 @@ function sanitizeText(text) {
   return text
     // PEM private keys (multi-line or escaped)
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
+    // LLM provider API keys (Anthropic sk-ant-..., Gemini AIza...)
+    .replace(/\bsk-ant-[a-zA-Z0-9_\-]{12,}\b/g, '[REDACTED_API_KEY]')
+    .replace(/\bAIza[0-9A-Za-z_\-]{20,}\b/g, '[REDACTED_API_KEY]')
     // Dodo Payments keys
     .replace(/\b(?:dodo|dp)_(?:live|test|secret)_[a-zA-Z0-9_\-]{8,}\b/gi, '[REDACTED_API_KEY]')
     .replace(/\bdodo_[a-zA-Z0-9_\-]{12,}\b/gi, '[REDACTED_API_KEY]')
@@ -38,7 +41,7 @@ function sanitizeMeta(meta) {
           };
         }
       }
-      if (typeof key === 'string' && /^(?:authorization|dodoApiKey|webhookSecret|privateKeyPem|privateKey|accessToken|refreshToken|token|secret|password|signature|webhookSignature)$/i.test(key)) {
+      if (typeof key === 'string' && /^(?:authorization|dodoApiKey|webhookSecret|privateKeyPem|privateKey|accessToken|refreshToken|geminiApiKey|anthropicApiKey|token|secret|password|signature|webhookSignature)$/i.test(key)) {
         return '[REDACTED]';
       }
       if (typeof value === 'string') {
