@@ -68,13 +68,23 @@ function createAiRouter({
       const mode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'chat';
       const requestedFeature = typeof body.feature === 'string' ? body.feature.trim().toLowerCase() : '';
       let featureKey = 'managed_chat';
-      if (image || requestedFeature === 'screenshot_ocr') {
+      if (image || mode === 'screenshot_ocr' || requestedFeature === 'screenshot_ocr') {
         featureKey = 'screenshot_ocr';
       } else if (mode === 'meeting_recap' || requestedFeature === 'meeting_recap') {
         featureKey = 'meeting_recap';
-      } else if (mode === 'transcription' || requestedFeature === 'live_transcription') {
+      } else if (mode === 'transcription' || mode === 'live_transcription' || requestedFeature === 'live_transcription') {
         featureKey = 'live_transcription';
       }
+
+      if (body.sessionId !== undefined && body.sessionId !== null && !isValidUuid(body.sessionId)) {
+        return res.status(400).json({
+          error: { code: 'INVALID_AI_PAYLOAD', message: 'sessionId must be a valid UUID.' },
+        });
+      }
+      const sessionId = isValidUuid(body.sessionId) ? body.sessionId.trim() : null;
+      const sessionTitle = typeof body.sessionTitle === 'string' && body.sessionTitle.trim()
+        ? body.sessionTitle.trim().slice(0, 140)
+        : null;
 
       const includeResumeContext = body.includeResumeContext === true;
       const requestId = isValidUuid(body.requestId) ? body.requestId.trim() : crypto.randomUUID();
@@ -145,6 +155,8 @@ function createAiRouter({
         historyResult = await historyService.saveInteractionIfEnabled({
           userId: req.auth.userId,
           requestId: reservedRequestId,
+          sessionId,
+          sessionTitle,
           planCode: reservation.quota?.plan || 'free',
           featureKey,
           mode,

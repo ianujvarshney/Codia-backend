@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { withTransaction } = require('../../db/pool');
 const { getStorageLimitBytesForPlan } = require('../entitlements/feature-catalog');
 const { getActiveOfferBonuses, redeemOfferForUser } = require('../entitlements/offer-bonus.service');
+const { isValidUuid } = require('../billing/checkout-lock.service');
 
 const MAX_SINGLE_ENTRY_BYTES = 256 * 1024;
 const ALLOWED_PROVIDERS = new Set(['gemini', 'claude']);
@@ -105,6 +106,7 @@ function computeStorageSummary({
 function mapHistoryItemRow(row, { includeFullText = false } = {}) {
   const item = {
     requestId: row.request_id,
+    sessionId: row.session_id || null,
     plan: row.plan_code,
     feature: row.feature_key,
     mode: row.mode,
@@ -194,6 +196,13 @@ function parseListFilters(query = {}) {
 
   const skill = normalizeSkill(query.skill);
   const starred = parseBooleanFilter(query.starred, 'starred');
+  let sessionId = null;
+  if (typeof query.sessionId === 'string' && query.sessionId.trim()) {
+    if (!isValidUuid(query.sessionId.trim())) {
+      throw new DashboardError('INVALID_FILTER', 'sessionId must be a valid UUID.', 400);
+    }
+    sessionId = query.sessionId.trim();
+  }
   const from = parseTimestampFilter(query.from, 'from');
   const to = parseTimestampFilter(query.to, 'to');
   if (from && to && Date.parse(from) > Date.parse(to)) {
@@ -232,6 +241,7 @@ function parseListFilters(query = {}) {
     provider,
     skill,
     starred,
+    sessionId,
     from,
     to,
     sortBy: rawSortBy,
@@ -240,6 +250,29 @@ function parseListFilters(query = {}) {
     limit: parsedLimit,
     offset: parsedOffset,
   };
+}
+
+async function ensureSessionInTx(client, { userId, sessionId, title, skill }) {
+  const cleanTitle = typeof title === 'string' && title.trim()
+    ? title.trim().slice(0, 140)
+    : 'Codia Copilot Session';
+  const cleanSkill = typeof skill === 'string' && skill.trim()
+    ? skill.trim().toLowerCase().slice(0, 64)
+    : null;
+
+  await client.query(
+    `INSERT INTO ai_sessions (
+       id, user_id, title, skill, question_count, is_shared, started_at, last_activity_at, created_at, updated_at
+     )
+     VALUES ($1, $2, $3, $4, 1, FALSE, NOW(), NOW(), NOW(), NOW())
+     ON CONFLICT (id) DO UPDATE
+       SET question_count = ai_sessions.question_count + 1,
+           skill = COALESCE(ai_sessions.skill, EXCLUDED.skill),
+           last_activity_at = NOW(),
+           updated_at = NOW()
+       WHERE ai_sessions.user_id = $2`,
+    [sessionId, userId, cleanTitle, cleanSkill]
+  );
 }
 
 function createHistoryService({ pool, quotaService }) {
@@ -268,6 +301,8 @@ function createHistoryService({ pool, quotaService }) {
   async function saveInteractionIfEnabled({
     userId,
     requestId = crypto.randomUUID(),
+    sessionId = null,
+    sessionTitle = null,
     planCode = 'free',
     featureKey = 'managed_chat',
     mode = 'chat',
@@ -286,6 +321,7 @@ function createHistoryService({ pool, quotaService }) {
     const entryBytes = Buffer.byteLength(cleanQuestion, 'utf8') + Buffer.byteLength(cleanAnswer, 'utf8');
     const cleanMode = ALLOWED_MODES.has(mode) ? mode : 'chat';
     const cleanSkill = normalizeSkill(skill);
+    const validSessionId = isValidUuid(sessionId) ? sessionId.trim() : null;
 
     return withTransaction(pool, async (client) => {
       await ensureHistoryPreferenceRow(client, userId);
@@ -326,18 +362,28 @@ function createHistoryService({ pool, quotaService }) {
         };
       }
 
+      if (validSessionId) {
+        await ensureSessionInTx(client, {
+          userId,
+          sessionId: validSessionId,
+          title: sessionTitle || cleanQuestion.slice(0, 80),
+          skill: cleanSkill,
+        });
+      }
+
       const insertRes = await client.query(
         `INSERT INTO ai_history_items (
-           request_id, user_id, plan_code, feature_key, mode, skill, provider, model,
+           request_id, user_id, session_id, plan_code, feature_key, mode, skill, provider, model,
            question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms,
            is_starred, created_at, updated_at
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE, NOW(), NOW())
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, FALSE, NOW(), NOW())
          ON CONFLICT (request_id) DO NOTHING
-         RETURNING id, request_id, content_bytes, created_at`,
+         RETURNING id, request_id, session_id, content_bytes, created_at`,
         [
           requestId,
           userId,
+          validSessionId,
           planCode,
           featureKey,
           cleanMode,
@@ -409,7 +455,7 @@ function createHistoryService({ pool, quotaService }) {
       [userId]
     );
     const recentRes = await pool.query(
-      `SELECT request_id, plan_code, feature_key, mode, skill, provider, model,
+      `SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model,
               question_text, answer_text, content_bytes, input_tokens, output_tokens,
               latency_ms, is_starred, created_at, updated_at
        FROM ai_history_items
@@ -473,6 +519,10 @@ function createHistoryService({ pool, quotaService }) {
       params.push(filters.starred);
       conditions.push(`is_starred = $${params.length}`);
     }
+    if (filters.sessionId) {
+      params.push(filters.sessionId);
+      conditions.push(`session_id = $${params.length}`);
+    }
     if (filters.from) {
       params.push(filters.from);
       conditions.push(`created_at >= $${params.length}`);
@@ -493,7 +543,7 @@ function createHistoryService({ pool, quotaService }) {
 
     const listParams = [...params, filters.limit, filters.offset];
     const listRes = await pool.query(
-      `SELECT request_id, plan_code, feature_key, mode, skill, provider, model,
+      `SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model,
               question_text, answer_text, content_bytes, input_tokens, output_tokens,
               latency_ms, is_starred, created_at, updated_at
        FROM ai_history_items
@@ -519,6 +569,7 @@ function createHistoryService({ pool, quotaService }) {
         provider: filters.provider,
         skill: filters.skill,
         starred: filters.starred,
+        sessionId: filters.sessionId,
         from: filters.from,
         to: filters.to,
       },
@@ -527,7 +578,7 @@ function createHistoryService({ pool, quotaService }) {
 
   async function getHistoryItem(userId, requestId) {
     const res = await pool.query(
-      `SELECT request_id, plan_code, feature_key, mode, skill, provider, model,
+      `SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model,
               question_text, answer_text, content_bytes, input_tokens, output_tokens,
               latency_ms, is_starred, created_at, updated_at
        FROM ai_history_items
@@ -549,7 +600,7 @@ function createHistoryService({ pool, quotaService }) {
        SET is_starred = $3,
            updated_at = NOW()
        WHERE user_id = $1 AND request_id = $2
-       RETURNING request_id, plan_code, feature_key, mode, skill, provider, model,
+       RETURNING request_id, session_id, plan_code, feature_key, mode, skill, provider, model,
                  question_text, answer_text, content_bytes, input_tokens, output_tokens,
                  latency_ms, is_starred, created_at, updated_at`,
       [userId, requestId, isStarred]
@@ -567,14 +618,25 @@ function createHistoryService({ pool, quotaService }) {
       const delRes = await client.query(
         `DELETE FROM ai_history_items
          WHERE user_id = $1 AND request_id = $2
-         RETURNING request_id, content_bytes`,
+         RETURNING request_id, session_id, content_bytes`,
         [userId, requestId]
       );
       if (delRes.rowCount === 0) {
         throw new DashboardError('HISTORY_ITEM_NOT_FOUND', 'History item not found.', 404);
       }
 
-      const reclaimedBytes = Math.max(0, Math.trunc(Number(delRes.rows[0]?.content_bytes) || 0));
+      const deletedRow = delRes.rows[0];
+      if (deletedRow?.session_id) {
+        await client.query(
+          `UPDATE ai_sessions
+           SET question_count = GREATEST(0, question_count - 1),
+               updated_at = NOW()
+           WHERE user_id = $1 AND id = $2`,
+          [userId, deletedRow.session_id]
+        );
+      }
+
+      const reclaimedBytes = Math.max(0, Math.trunc(Number(deletedRow?.content_bytes) || 0));
       await client.query(
         `UPDATE user_history_preferences
          SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2),
@@ -669,6 +731,8 @@ module.exports = {
   DashboardError,
   MAX_SINGLE_ENTRY_BYTES,
   SORT_COLUMN_MAP,
+  ensureHistoryPreferenceRow,
+  mapHistoryItemRow,
   extractQuestionText,
   computeStorageSummary,
   parseListFilters,
