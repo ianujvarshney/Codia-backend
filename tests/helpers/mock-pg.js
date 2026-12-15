@@ -18,7 +18,10 @@ class InMemoryPgPool {
     this.webhookEvents = new Map();
     this.entitlements = new Map();
     this.checkoutAttempts = new Map();
+    this.creditBalances = new Map();
+    this.usageLedger = new Map();
     this.txSnapshot = null;
+    this._txLock = Promise.resolve();
   }
 
   _snapshot() {
@@ -29,6 +32,8 @@ class InMemoryPgPool {
       webhookEvents: new Map(Array.from(this.webhookEvents.entries()).map(([k, v]) => [k, { ...v }])),
       entitlements: new Map(Array.from(this.entitlements.entries()).map(([k, v]) => [k, { ...v }])),
       checkoutAttempts: new Map(Array.from(this.checkoutAttempts.entries()).map(([k, v]) => [k, { ...v }])),
+      creditBalances: new Map(Array.from(this.creditBalances.entries()).map(([k, v]) => [k, { ...v }])),
+      usageLedger: new Map(Array.from(this.usageLedger.entries()).map(([k, v]) => [k, { ...v }])),
     };
   }
 
@@ -39,19 +44,34 @@ class InMemoryPgPool {
     this.webhookEvents = snap.webhookEvents;
     this.entitlements = snap.entitlements;
     this.checkoutAttempts = snap.checkoutAttempts;
+    this.creditBalances = snap.creditBalances;
+    this.usageLedger = snap.usageLedger;
   }
 
   async connect() {
     const pool = this;
+    let releaseTx = null;
     return {
       async query(sql, params = []) {
         const normalized = sql.replace(/\s+/g, ' ').trim();
         if (normalized === 'BEGIN') {
+          let nextUnlock;
+          const prev = pool._txLock;
+          pool._txLock = new Promise((resolve) => {
+            nextUnlock = resolve;
+          });
+          await prev;
+          releaseTx = nextUnlock;
           pool.txSnapshot = pool._snapshot();
           return { rowCount: 0, rows: [] };
         }
         if (normalized === 'COMMIT') {
           pool.txSnapshot = null;
+          if (releaseTx) {
+            const done = releaseTx;
+            releaseTx = null;
+            done();
+          }
           return { rowCount: 0, rows: [] };
         }
         if (normalized === 'ROLLBACK') {
@@ -59,11 +79,22 @@ class InMemoryPgPool {
             pool._restore(pool.txSnapshot);
             pool.txSnapshot = null;
           }
+          if (releaseTx) {
+            const done = releaseTx;
+            releaseTx = null;
+            done();
+          }
           return { rowCount: 0, rows: [] };
         }
         return pool.query(sql, params);
       },
-      release() {},
+      release() {
+        if (releaseTx) {
+          const done = releaseTx;
+          releaseTx = null;
+          done();
+        }
+      },
     };
   }
 
@@ -421,6 +452,121 @@ class InMemoryPgPool {
     if (s.startsWith('SELECT user_id, plan_code, status, ai_mode, features, quota, effective_until, grace_until FROM entitlements WHERE user_id = $1')) {
       const ent = this.entitlements.get(params[0]);
       return ent ? { rowCount: 1, rows: [ent] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('INSERT INTO credit_balances')) {
+      const userId = params[0];
+      if (!this.creditBalances.has(userId)) {
+        this.creditBalances.set(userId, {
+          user_id: userId,
+          plan_code: 'free',
+          questions_limit: 5,
+          questions_used: 0,
+          free_questions_used: 0,
+          period_start: new Date().toISOString(),
+          period_end: null,
+        });
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('SELECT user_id, plan_code, questions_limit, questions_used, free_questions_used, period_end FROM credit_balances WHERE user_id = $1') ||
+        s.startsWith('SELECT user_id, plan_code, questions_limit, questions_used, free_questions_used, period_start, period_end FROM credit_balances WHERE user_id = $1')) {
+      const row = this.creditBalances.get(params[0]);
+      return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE credit_balances SET plan_code = $2, questions_limit = $3, questions_used = $4, period_start =')) {
+      const [userId, planCode, limit, used, resetStart, periodEnd] = params;
+      const row = this.creditBalances.get(userId);
+      if (row) {
+        row.plan_code = planCode;
+        row.questions_limit = limit;
+        row.questions_used = used;
+        if (resetStart) row.period_start = new Date().toISOString();
+        row.period_end = periodEnd ? new Date(periodEnd).toISOString() : null;
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE credit_balances SET plan_code = $2, questions_limit = $3, questions_used = $4, free_questions_used = $5')) {
+      const [userId, planCode, limit, used, freeUsed] = params;
+      const row = this.creditBalances.get(userId);
+      if (row) {
+        row.plan_code = planCode;
+        row.questions_limit = limit;
+        row.questions_used = used;
+        row.free_questions_used = freeUsed;
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith("UPDATE credit_balances SET plan_code = 'free', questions_limit = 5, questions_used = $2")) {
+      const [userId, used] = params;
+      const row = this.creditBalances.get(userId);
+      if (row) {
+        row.plan_code = 'free';
+        row.questions_limit = 5;
+        row.questions_used = used;
+        row.period_end = null;
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE credit_balances SET questions_used = GREATEST(0, questions_used - $2)')) {
+      const [userId, charge, planCode] = params;
+      const row = this.creditBalances.get(userId);
+      if (row) {
+        row.questions_used = Math.max(0, row.questions_used - charge);
+        if (planCode === 'free') {
+          row.free_questions_used = Math.max(0, row.free_questions_used - charge);
+        }
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('INSERT INTO usage_ledger')) {
+      const [requestId, userId, planCode, featureKey, provider, model] = params;
+      const entry = {
+        id: this.usageLedger.size + 1,
+        request_id: requestId,
+        user_id: userId,
+        plan_code: planCode,
+        feature_key: featureKey,
+        provider,
+        model,
+        status: 'reserved',
+        credits_charged: 1,
+        input_tokens: 0,
+        output_tokens: 0,
+        error_code: null,
+      };
+      this.usageLedger.set(requestId, entry);
+      return { rowCount: 1, rows: [{ id: entry.id }] };
+    }
+
+    if (s.startsWith("UPDATE usage_ledger SET status = 'completed'")) {
+      const [requestId, inputTokens, outputTokens] = params;
+      const row = this.usageLedger.get(requestId);
+      if (row && row.status === 'reserved') {
+        row.status = 'completed';
+        row.input_tokens = inputTokens;
+        row.output_tokens = outputTokens;
+        return { rowCount: 1, rows: [] };
+      }
+      return { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith("UPDATE usage_ledger SET status = 'released'")) {
+      const [requestId, errorCode, userId] = params;
+      const row = this.usageLedger.get(requestId);
+      if (row && row.user_id === userId && row.status === 'reserved') {
+        row.status = 'released';
+        row.error_code = errorCode;
+        return { rowCount: 1, rows: [{ plan_code: row.plan_code, credits_charged: row.credits_charged }] };
+      }
+      return { rowCount: 0, rows: [] };
     }
 
     throw new Error(`Unhandled mock SQL query: ${s}`);
