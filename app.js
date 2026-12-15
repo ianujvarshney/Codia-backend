@@ -12,12 +12,14 @@ const { createWebhookService } = require('./services/billing/webhook.service');
 const { createEntitlementService } = require('./services/entitlements/entitlement.service');
 const { createQuotaService } = require('./services/ai/quota.service');
 const { createManagedAiProviderService } = require('./services/ai/ai-provider.service');
+const { createHistoryService } = require('./services/dashboard/history.service');
 const { createHealthRouter } = require('./routes/health.routes');
 const { createAuthRouter } = require('./routes/auth.routes');
 const { createBillingRouter } = require('./routes/billing.routes');
 const { createEntitlementRouter } = require('./routes/entitlement.routes');
 const { createWebhookRouter } = require('./routes/webhook.routes');
 const { createAiRouter } = require('./routes/ai.routes');
+const { createDashboardRouter } = require('./routes/dashboard.routes');
 
 function createApp({ config, pool, services = {} }) {
   const app = express();
@@ -31,6 +33,7 @@ function createApp({ config, pool, services = {} }) {
   const webhookService = services.webhookService || createWebhookService({ pool, config, logger });
   const quotaService = services.quotaService || createQuotaService({ pool, config });
   const aiProviderService = services.aiProviderService || createManagedAiProviderService(config);
+  const historyService = services.historyService || createHistoryService({ pool, quotaService });
 
   const requireAuth = createAuthMiddleware({ authService, pool });
   const preAuthRateLimit = createRateLimiter({
@@ -45,7 +48,14 @@ function createApp({ config, pool, services = {} }) {
   app.use('/v1/webhooks', createWebhookRouter({ webhookService }));
 
   // Mount /v1/ai with its own bounded 6mb JSON limit for optional screenshots, keeping billing/auth strict at 32kb
-  app.use('/v1/ai', createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthRateLimit, logger }));
+  app.use('/v1/ai', createAiRouter({
+    requireAuth,
+    quotaService,
+    aiProviderService,
+    historyService,
+    preAuthRateLimit,
+    logger,
+  }));
 
   app.use(express.json({ limit: '32kb' }));
 
@@ -53,6 +63,7 @@ function createApp({ config, pool, services = {} }) {
   app.use('/v1/auth', createAuthRouter({ requireAuth, preAuthRateLimit }));
   app.use('/v1/billing', createBillingRouter({ config, pool, requireAuth, dodoClient, preAuthRateLimit, logger }));
   app.use('/v1/entitlements', createEntitlementRouter({ requireAuth, entitlementService, preAuthRateLimit }));
+  app.use('/v1/dashboard', createDashboardRouter({ requireAuth, historyService, preAuthRateLimit }));
 
   app.use((_req, res) => {
     res.status(404).json({

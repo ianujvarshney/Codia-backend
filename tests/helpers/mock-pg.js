@@ -20,6 +20,12 @@ class InMemoryPgPool {
     this.checkoutAttempts = new Map();
     this.creditBalances = new Map();
     this.usageLedger = new Map();
+    this.historyPreferences = new Map();
+    this.promotionalOffers = new Map();
+    this.userOfferGrants = [];
+    this.aiHistoryItems = new Map();
+    this.nextHistoryId = 1;
+    this.nextOfferGrantId = 1;
     this.txSnapshot = null;
     this._txLock = Promise.resolve();
   }
@@ -34,6 +40,12 @@ class InMemoryPgPool {
       checkoutAttempts: new Map(Array.from(this.checkoutAttempts.entries()).map(([k, v]) => [k, { ...v }])),
       creditBalances: new Map(Array.from(this.creditBalances.entries()).map(([k, v]) => [k, { ...v }])),
       usageLedger: new Map(Array.from(this.usageLedger.entries()).map(([k, v]) => [k, { ...v }])),
+      historyPreferences: new Map(Array.from(this.historyPreferences.entries()).map(([k, v]) => [k, { ...v }])),
+      promotionalOffers: new Map(Array.from(this.promotionalOffers.entries()).map(([k, v]) => [k, { ...v }])),
+      userOfferGrants: this.userOfferGrants.map((g) => ({ ...g })),
+      aiHistoryItems: new Map(Array.from(this.aiHistoryItems.entries()).map(([k, v]) => [k, { ...v }])),
+      nextHistoryId: this.nextHistoryId,
+      nextOfferGrantId: this.nextOfferGrantId,
     };
   }
 
@@ -46,6 +58,12 @@ class InMemoryPgPool {
     this.checkoutAttempts = snap.checkoutAttempts;
     this.creditBalances = snap.creditBalances;
     this.usageLedger = snap.usageLedger;
+    this.historyPreferences = snap.historyPreferences;
+    this.promotionalOffers = snap.promotionalOffers;
+    this.userOfferGrants = snap.userOfferGrants;
+    this.aiHistoryItems = snap.aiHistoryItems;
+    this.nextHistoryId = snap.nextHistoryId;
+    this.nextOfferGrantId = snap.nextOfferGrantId;
   }
 
   async connect() {
@@ -569,7 +587,295 @@ class InMemoryPgPool {
       return { rowCount: 0, rows: [] };
     }
 
+    if (s.startsWith('INSERT INTO user_history_preferences')) {
+      const [userId] = params;
+      if (!this.historyPreferences.has(userId)) {
+        this.historyPreferences.set(userId, {
+          user_id: userId,
+          save_history_content: true,
+          storage_used_bytes: 0,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      return { rowCount: 1, rows: [] };
+    }
+
+    if (s.startsWith('SELECT user_id, save_history_content, storage_used_bytes, updated_at FROM user_history_preferences WHERE user_id = $1') ||
+        s.startsWith('SELECT user_id, save_history_content, storage_used_bytes FROM user_history_preferences WHERE user_id = $1')) {
+      const row = this.historyPreferences.get(params[0]);
+      return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE user_history_preferences SET save_history_content = $2')) {
+      const [userId, saveHistoryContent] = params;
+      const row = this.historyPreferences.get(userId);
+      if (row) {
+        row.save_history_content = Boolean(saveHistoryContent);
+        row.updated_at = new Date().toISOString();
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE user_history_preferences SET storage_used_bytes = GREATEST(0, storage_used_bytes - $2)')) {
+      const [userId, reclaimedBytes] = params;
+      const row = this.historyPreferences.get(userId);
+      if (row) {
+        row.storage_used_bytes = Math.max(0, Number(row.storage_used_bytes || 0) - Number(reclaimedBytes || 0));
+        row.updated_at = new Date().toISOString();
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE user_history_preferences SET storage_used_bytes = $2')) {
+      const [userId, nextBytes] = params;
+      const row = this.historyPreferences.get(userId);
+      if (row) {
+        row.storage_used_bytes = Math.max(0, Number(nextBytes || 0));
+        row.updated_at = new Date().toISOString();
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('UPDATE user_history_preferences SET storage_used_bytes = 0')) {
+      const [userId] = params;
+      const row = this.historyPreferences.get(userId);
+      if (row) {
+        row.storage_used_bytes = 0;
+        row.updated_at = new Date().toISOString();
+      }
+      return { rowCount: row ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('SELECT id, offer_code, label, bonus_storage_bytes, bonus_questions, granted_at, expires_at FROM user_offer_grants WHERE user_id = $1')) {
+      const [userId, nowIso] = params;
+      const nowMs = Date.parse(nowIso);
+      const rows = this.userOfferGrants
+        .filter((g) => g.user_id === userId && (!g.expires_at || Date.parse(g.expires_at) > nowMs))
+        .sort((a, b) => Date.parse(b.granted_at) - Date.parse(a.granted_at))
+        .map((g) => ({ ...g }));
+      return { rowCount: rows.length, rows };
+    }
+
+    if (s.startsWith('SELECT code, title, description, offer_type, bonus_storage_bytes, bonus_questions, starts_at, expires_at, max_redemptions, is_active FROM promotional_offers WHERE code = $1')) {
+      const offer = this.promotionalOffers.get(params[0]);
+      return offer ? { rowCount: 1, rows: [{ ...offer }] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('SELECT id FROM user_offer_grants WHERE user_id = $1 AND offer_code = $2')) {
+      const [userId, offerCode] = params;
+      const found = this.userOfferGrants.find((g) => g.user_id === userId && g.offer_code === offerCode);
+      return found ? { rowCount: 1, rows: [{ id: found.id }] } : { rowCount: 0, rows: [] };
+    }
+
+    if (s.startsWith('SELECT COUNT(*)::int AS total_count FROM user_offer_grants WHERE offer_code = $1')) {
+      const [offerCode] = params;
+      const total = this.userOfferGrants.filter((g) => g.offer_code === offerCode).length;
+      return { rowCount: 1, rows: [{ total_count: total }] };
+    }
+
+    if (s.startsWith('INSERT INTO user_offer_grants')) {
+      const [userId, offerCode, label, bonusStorageBytes, bonusQuestions, grantedAt, expiresAt] = params;
+      const row = {
+        id: this.nextOfferGrantId++,
+        user_id: userId,
+        offer_code: offerCode,
+        label,
+        bonus_storage_bytes: bonusStorageBytes,
+        bonus_questions: bonusQuestions,
+        granted_at: grantedAt,
+        expires_at: expiresAt,
+      };
+      this.userOfferGrants.push(row);
+      return { rowCount: 1, rows: [{ ...row }] };
+    }
+
+    if (s.startsWith('INSERT INTO ai_history_items')) {
+      const [
+        requestId, userId, planCode, featureKey, mode, skill, provider, model,
+        questionText, answerText, contentBytes, inputTokens, outputTokens, latencyMs,
+      ] = params;
+      if (this.aiHistoryItems.has(requestId)) {
+        return { rowCount: 0, rows: [] };
+      }
+      const nowIso = new Date().toISOString();
+      const row = {
+        id: this.nextHistoryId++,
+        request_id: requestId,
+        user_id: userId,
+        plan_code: planCode,
+        feature_key: featureKey,
+        mode,
+        skill,
+        provider,
+        model,
+        question_text: questionText,
+        answer_text: answerText,
+        content_bytes: contentBytes,
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        latency_ms: latencyMs,
+        is_starred: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      this.aiHistoryItems.set(requestId, row);
+      return { rowCount: 1, rows: [{ id: row.id, request_id: row.request_id, content_bytes: row.content_bytes, created_at: row.created_at }] };
+    }
+
+    if (s.startsWith('SELECT COUNT(*)::int AS total_saved, COUNT(*) FILTER (WHERE is_starred = TRUE)::int AS starred_count')) {
+      const userId = params[0];
+      const items = Array.from(this.aiHistoryItems.values()).filter((it) => it.user_id === userId);
+      const starredCount = items.filter((it) => it.is_starred).length;
+      const lastActivityAt = items.length > 0
+        ? items.map((it) => it.created_at).sort().at(-1)
+        : null;
+      return {
+        rowCount: 1,
+        rows: [{ total_saved: items.length, starred_count: starredCount, last_activity_at: lastActivityAt }],
+      };
+    }
+
+    if (s.startsWith('SELECT feature_key, COUNT(*)::int AS item_count FROM ai_history_items WHERE user_id = $1 GROUP BY feature_key')) {
+      const userId = params[0];
+      const counts = new Map();
+      for (const it of this.aiHistoryItems.values()) {
+        if (it.user_id === userId) {
+          counts.set(it.feature_key, (counts.get(it.feature_key) || 0) + 1);
+        }
+      }
+      const rows = Array.from(counts.entries()).map(([feature_key, item_count]) => ({ feature_key, item_count }));
+      return { rowCount: rows.length, rows };
+    }
+
+    if (s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5')) {
+      const userId = params[0];
+      const rows = Array.from(this.aiHistoryItems.values())
+        .filter((it) => it.user_id === userId)
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
+        .slice(0, 5)
+        .map((it) => ({ ...it }));
+      return { rowCount: rows.length, rows };
+    }
+
+    if (s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 AND request_id = $2')) {
+      const [userId, requestId] = params;
+      const item = this.aiHistoryItems.get(requestId);
+      if (!item || item.user_id !== userId) return { rowCount: 0, rows: [] };
+      return { rowCount: 1, rows: [{ ...item }] };
+    }
+
+    if (s.startsWith('SELECT COUNT(*)::int AS total_count FROM ai_history_items WHERE ') ||
+        s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE ')) {
+      const isCount = s.startsWith('SELECT COUNT(*)::int AS total_count');
+      const filtered = this._filterHistoryItems(s, params, isCount);
+      if (isCount) {
+        return { rowCount: 1, rows: [{ total_count: filtered.length }] };
+      }
+      const sortMatch = s.match(/ORDER BY (\w+) (ASC|DESC), id (ASC|DESC) LIMIT \$\d+ OFFSET \$\d+$/i);
+      const sortCol = sortMatch ? sortMatch[1] : 'created_at';
+      const dir = sortMatch && sortMatch[2].toUpperCase() === 'ASC' ? 1 : -1;
+      const limit = Number(params[params.length - 2]);
+      const offset = Number(params[params.length - 1]);
+
+      const sorted = filtered.sort((a, b) => {
+        let cmp = 0;
+        if (sortCol === 'created_at') {
+          cmp = Date.parse(a.created_at) - Date.parse(b.created_at);
+        } else if (sortCol === 'content_bytes' || sortCol === 'latency_ms') {
+          cmp = Number(a[sortCol] || 0) - Number(b[sortCol] || 0);
+        } else if (sortCol === 'is_starred') {
+          cmp = Number(Boolean(a.is_starred)) - Number(Boolean(b.is_starred));
+        } else {
+          cmp = String(a[sortCol] || '').localeCompare(String(b[sortCol] || ''));
+        }
+        if (cmp !== 0) return cmp * dir;
+        return (a.id - b.id) * dir;
+      });
+      const paged = sorted.slice(offset, offset + limit).map((it) => ({ ...it }));
+      return { rowCount: paged.length, rows: paged };
+    }
+
+    if (s.startsWith('UPDATE ai_history_items SET is_starred = $3')) {
+      const [userId, requestId, isStarred] = params;
+      const item = this.aiHistoryItems.get(requestId);
+      if (!item || item.user_id !== userId) return { rowCount: 0, rows: [] };
+      item.is_starred = Boolean(isStarred);
+      item.updated_at = new Date().toISOString();
+      return { rowCount: 1, rows: [{ ...item }] };
+    }
+
+    if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 AND request_id = $2 RETURNING request_id, content_bytes')) {
+      const [userId, requestId] = params;
+      const item = this.aiHistoryItems.get(requestId);
+      if (!item || item.user_id !== userId) return { rowCount: 0, rows: [] };
+      this.aiHistoryItems.delete(requestId);
+      return { rowCount: 1, rows: [{ request_id: requestId, content_bytes: item.content_bytes }] };
+    }
+
+    if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 RETURNING content_bytes')) {
+      const userId = params[0];
+      const deletedRows = [];
+      for (const [reqId, item] of this.aiHistoryItems.entries()) {
+        if (item.user_id === userId) {
+          this.aiHistoryItems.delete(reqId);
+          deletedRows.push({ content_bytes: item.content_bytes });
+        }
+      }
+      return { rowCount: deletedRows.length, rows: deletedRows };
+    }
+
     throw new Error(`Unhandled mock SQL query: ${s}`);
+  }
+
+  _filterHistoryItems(normalizedSql, params, isCount) {
+    const userId = params[0];
+    let items = Array.from(this.aiHistoryItems.values()).filter((it) => it.user_id === userId);
+    const searchMatch = normalizedSql.match(/\(question_text ILIKE \$(\d+)/);
+    if (searchMatch) {
+      const rawLike = String(params[Number(searchMatch[1]) - 1] || '');
+      const needle = rawLike.slice(1, -1).toLowerCase();
+      items = items.filter((it) =>
+        it.question_text.toLowerCase().includes(needle) ||
+        it.answer_text.toLowerCase().includes(needle) ||
+        String(it.skill || '').toLowerCase().includes(needle)
+      );
+    }
+    const featureMatch = normalizedSql.match(/feature_key = ANY\(\$(\d+)\)/);
+    if (featureMatch) {
+      const list = new Set(params[Number(featureMatch[1]) - 1]);
+      items = items.filter((it) => list.has(it.feature_key));
+    }
+    const modeMatch = normalizedSql.match(/mode = ANY\(\$(\d+)\)/);
+    if (modeMatch) {
+      const list = new Set(params[Number(modeMatch[1]) - 1]);
+      items = items.filter((it) => list.has(it.mode));
+    }
+    const providerMatch = normalizedSql.match(/provider = \$(\d+)/);
+    if (providerMatch) {
+      const val = params[Number(providerMatch[1]) - 1];
+      items = items.filter((it) => it.provider === val);
+    }
+    const skillMatch = normalizedSql.match(/skill = \$(\d+)/);
+    if (skillMatch) {
+      const val = params[Number(skillMatch[1]) - 1];
+      items = items.filter((it) => it.skill === val);
+    }
+    const starredMatch = normalizedSql.match(/is_starred = \$(\d+)/);
+    if (starredMatch) {
+      const val = Boolean(params[Number(starredMatch[1]) - 1]);
+      items = items.filter((it) => Boolean(it.is_starred) === val);
+    }
+    const fromMatch = normalizedSql.match(/created_at >= \$(\d+)/);
+    if (fromMatch) {
+      const fromMs = Date.parse(params[Number(fromMatch[1]) - 1]);
+      items = items.filter((it) => Date.parse(it.created_at) >= fromMs);
+    }
+    const toMatch = normalizedSql.match(/created_at <= \$(\d+)/);
+    if (toMatch) {
+      const toMs = Date.parse(params[Number(toMatch[1]) - 1]);
+      items = items.filter((it) => Date.parse(it.created_at) <= toMs);
+    }
+    return items;
   }
 }
 

@@ -4,12 +4,20 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { createRateLimiter } = require('../middleware/rate-limit.middleware');
 const { isValidUuid } = require('../services/billing/checkout-lock.service');
+const { extractQuestionText } = require('../services/dashboard/history.service');
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthRateLimit, logger = null }) {
+function createAiRouter({
+  requireAuth,
+  quotaService,
+  aiProviderService,
+  historyService = null,
+  preAuthRateLimit,
+  logger = null,
+}) {
   const router = express.Router();
   const ipRateLimit = preAuthRateLimit || createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'ai-ip' });
   const aiRateLimit = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'ai-user' });
@@ -103,6 +111,7 @@ function createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthR
       }
 
       reservedRequestId = reservation.requestId;
+      const startedAtMs = Date.now();
 
       const aiResult = await aiProviderService.generateAnswer({
         provider: resolvedProvider.provider,
@@ -112,6 +121,7 @@ function createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthR
         image,
         maxTokens: body.maxTokens,
       });
+      const latencyMs = Math.max(0, Date.now() - startedAtMs);
 
       await quotaService.commitQuestionUsage({
         requestId: reservedRequestId,
@@ -125,6 +135,37 @@ function createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthR
         });
       });
 
+      let historyResult = null;
+      if (historyService && typeof historyService.saveInteractionIfEnabled === 'function') {
+        const questionText = extractQuestionText({
+          prompt,
+          messages: body.messages,
+          featureKey,
+        });
+        historyResult = await historyService.saveInteractionIfEnabled({
+          userId: req.auth.userId,
+          requestId: reservedRequestId,
+          planCode: reservation.quota?.plan || 'free',
+          featureKey,
+          mode,
+          skill: typeof body.skill === 'string' ? body.skill : null,
+          provider: aiResult.provider,
+          model: aiResult.model,
+          questionText,
+          answerText: aiResult.answer,
+          inputTokens: aiResult.usage?.inputTokens || 0,
+          outputTokens: aiResult.usage?.outputTokens || 0,
+          latencyMs,
+        }).catch((historyErr) => {
+          logger?.warn?.('Failed to persist AI interaction history item', {
+            requestId: reservedRequestId,
+            userId: req.auth.userId,
+            err: historyErr,
+          });
+          return { saved: false, reason: 'save_error', storage: null };
+        });
+      }
+
       reservedRequestId = null;
 
       return res.json({
@@ -134,6 +175,12 @@ function createAiRouter({ requireAuth, quotaService, aiProviderService, preAuthR
         answer: aiResult.answer,
         usage: aiResult.usage,
         quota: reservation.quota,
+        history: historyResult ? {
+          saved: historyResult.saved,
+          reason: historyResult.reason || null,
+          entryBytes: historyResult.entryBytes || 0,
+          storage: historyResult.storage || null,
+        } : null,
       });
     } catch (err) {
       if (reservedRequestId) {
