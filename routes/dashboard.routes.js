@@ -9,7 +9,7 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function createDashboardRouter({ requireAuth, historyService, preAuthRateLimit }) {
+function createDashboardRouter({ requireAuth, historyService, sessionService = null, preAuthRateLimit }) {
   const router = express.Router();
   const ipRateLimit = preAuthRateLimit || createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-ip' });
   const userRateLimit = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-user' });
@@ -111,6 +111,75 @@ function createDashboardRouter({ requireAuth, historyService, preAuthRateLimit }
       return next(err);
     }
   });
+
+  if (sessionService) {
+    router.get('/sessions', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        const result = await sessionService.listSessions(req.auth.userId, req.query || {});
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    router.get('/sessions/:sessionId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        if (!isValidUuid(req.params.sessionId)) {
+          throw new DashboardError('INVALID_SESSION_ID', 'sessionId must be a valid UUID.', 400);
+        }
+        const detail = await sessionService.getSessionDetail(req.auth.userId, req.params.sessionId);
+        return res.json(detail);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    router.patch('/sessions/:sessionId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        if (!isValidUuid(req.params.sessionId)) {
+          throw new DashboardError('INVALID_SESSION_ID', 'sessionId must be a valid UUID.', 400);
+        }
+        if (!isPlainObject(req.body)) {
+          throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+        }
+        const result = await sessionService.updateSession(req.auth.userId, req.params.sessionId, {
+          title: req.body.title,
+          isShared: req.body.isShared,
+        });
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    router.post('/sessions/:sessionId/recap', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        if (!isValidUuid(req.params.sessionId)) {
+          throw new DashboardError('INVALID_SESSION_ID', 'sessionId must be a valid UUID.', 400);
+        }
+        const body = isPlainObject(req.body) ? req.body : {};
+        const result = await sessionService.generateSessionRecap(req.auth.userId, req.params.sessionId, {
+          provider: body.provider,
+        });
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+
+    router.delete('/sessions/:sessionId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+      try {
+        if (!isValidUuid(req.params.sessionId)) {
+          throw new DashboardError('INVALID_SESSION_ID', 'sessionId must be a valid UUID.', 400);
+        }
+        const deleteItems = String(req.query?.deleteItems || '').toLowerCase() === 'true';
+        const result = await sessionService.deleteSession(req.auth.userId, req.params.sessionId, { deleteItems });
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    });
+  }
 
   return router;
 }

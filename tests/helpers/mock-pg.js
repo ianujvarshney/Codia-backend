@@ -24,6 +24,7 @@ class InMemoryPgPool {
     this.promotionalOffers = new Map();
     this.userOfferGrants = [];
     this.aiHistoryItems = new Map();
+    this.aiSessions = new Map();
     this.nextHistoryId = 1;
     this.nextOfferGrantId = 1;
     this.txSnapshot = null;
@@ -44,6 +45,7 @@ class InMemoryPgPool {
       promotionalOffers: new Map(Array.from(this.promotionalOffers.entries()).map(([k, v]) => [k, { ...v }])),
       userOfferGrants: this.userOfferGrants.map((g) => ({ ...g })),
       aiHistoryItems: new Map(Array.from(this.aiHistoryItems.entries()).map(([k, v]) => [k, { ...v }])),
+      aiSessions: new Map(Array.from(this.aiSessions.entries()).map(([k, v]) => [k, { ...v }])),
       nextHistoryId: this.nextHistoryId,
       nextOfferGrantId: this.nextOfferGrantId,
     };
@@ -62,6 +64,7 @@ class InMemoryPgPool {
     this.promotionalOffers = snap.promotionalOffers;
     this.userOfferGrants = snap.userOfferGrants;
     this.aiHistoryItems = snap.aiHistoryItems;
+    this.aiSessions = snap.aiSessions;
     this.nextHistoryId = snap.nextHistoryId;
     this.nextOfferGrantId = snap.nextOfferGrantId;
   }
@@ -689,9 +692,38 @@ class InMemoryPgPool {
       return { rowCount: 1, rows: [{ ...row }] };
     }
 
+    if (s.startsWith('INSERT INTO ai_sessions')) {
+      const [sessionId, userId, title, skill] = params;
+      const nowIso = new Date().toISOString();
+      const existing = this.aiSessions.get(sessionId);
+      if (!existing) {
+        this.aiSessions.set(sessionId, {
+          id: sessionId,
+          user_id: userId,
+          title,
+          skill,
+          question_count: 1,
+          summary_markdown: null,
+          follow_up_email: null,
+          share_token: null,
+          is_shared: false,
+          started_at: nowIso,
+          last_activity_at: nowIso,
+          created_at: nowIso,
+          updated_at: nowIso,
+        });
+      } else if (existing.user_id === userId) {
+        existing.question_count += 1;
+        if (!existing.skill && skill) existing.skill = skill;
+        existing.last_activity_at = nowIso;
+        existing.updated_at = nowIso;
+      }
+      return { rowCount: 1, rows: [] };
+    }
+
     if (s.startsWith('INSERT INTO ai_history_items')) {
       const [
-        requestId, userId, planCode, featureKey, mode, skill, provider, model,
+        requestId, userId, sessionId, planCode, featureKey, mode, skill, provider, model,
         questionText, answerText, contentBytes, inputTokens, outputTokens, latencyMs,
       ] = params;
       if (this.aiHistoryItems.has(requestId)) {
@@ -702,6 +734,7 @@ class InMemoryPgPool {
         id: this.nextHistoryId++,
         request_id: requestId,
         user_id: userId,
+        session_id: sessionId || null,
         plan_code: planCode,
         feature_key: featureKey,
         mode,
@@ -719,7 +752,7 @@ class InMemoryPgPool {
         updated_at: nowIso,
       };
       this.aiHistoryItems.set(requestId, row);
-      return { rowCount: 1, rows: [{ id: row.id, request_id: row.request_id, content_bytes: row.content_bytes, created_at: row.created_at }] };
+      return { rowCount: 1, rows: [{ id: row.id, request_id: row.request_id, session_id: row.session_id, content_bytes: row.content_bytes, created_at: row.created_at }] };
     }
 
     if (s.startsWith('SELECT COUNT(*)::int AS total_saved, COUNT(*) FILTER (WHERE is_starred = TRUE)::int AS starred_count')) {
@@ -747,7 +780,7 @@ class InMemoryPgPool {
       return { rowCount: rows.length, rows };
     }
 
-    if (s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5')) {
+    if (s.startsWith('SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5')) {
       const userId = params[0];
       const rows = Array.from(this.aiHistoryItems.values())
         .filter((it) => it.user_id === userId)
@@ -757,15 +790,24 @@ class InMemoryPgPool {
       return { rowCount: rows.length, rows };
     }
 
-    if (s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 AND request_id = $2')) {
+    if (s.startsWith('SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 AND request_id = $2')) {
       const [userId, requestId] = params;
       const item = this.aiHistoryItems.get(requestId);
       if (!item || item.user_id !== userId) return { rowCount: 0, rows: [] };
       return { rowCount: 1, rows: [{ ...item }] };
     }
 
+    if (s.startsWith('SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE user_id = $1 AND session_id = $2 ORDER BY created_at ASC')) {
+      const [userId, sessionId] = params;
+      const rows = Array.from(this.aiHistoryItems.values())
+        .filter((it) => it.user_id === userId && it.session_id === sessionId)
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+        .map((it) => ({ ...it }));
+      return { rowCount: rows.length, rows };
+    }
+
     if (s.startsWith('SELECT COUNT(*)::int AS total_count FROM ai_history_items WHERE ') ||
-        s.startsWith('SELECT request_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE ')) {
+        s.startsWith('SELECT request_id, session_id, plan_code, feature_key, mode, skill, provider, model, question_text, answer_text, content_bytes, input_tokens, output_tokens, latency_ms, is_starred, created_at, updated_at FROM ai_history_items WHERE ')) {
       const isCount = s.startsWith('SELECT COUNT(*)::int AS total_count');
       const filtered = this._filterHistoryItems(s, params, isCount);
       if (isCount) {
@@ -804,12 +846,131 @@ class InMemoryPgPool {
       return { rowCount: 1, rows: [{ ...item }] };
     }
 
-    if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 AND request_id = $2 RETURNING request_id, content_bytes')) {
+    if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 AND request_id = $2 RETURNING request_id, session_id, content_bytes')) {
       const [userId, requestId] = params;
       const item = this.aiHistoryItems.get(requestId);
       if (!item || item.user_id !== userId) return { rowCount: 0, rows: [] };
       this.aiHistoryItems.delete(requestId);
-      return { rowCount: 1, rows: [{ request_id: requestId, content_bytes: item.content_bytes }] };
+      return { rowCount: 1, rows: [{ request_id: requestId, session_id: item.session_id || null, content_bytes: item.content_bytes }] };
+    }
+
+    if (s.startsWith('UPDATE ai_sessions SET question_count = GREATEST(0, question_count - 1)')) {
+      const [userId, sessionId] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (sess && sess.user_id === userId) {
+        sess.question_count = Math.max(0, Number(sess.question_count || 0) - 1);
+      }
+      return { rowCount: sess ? 1 : 0, rows: [] };
+    }
+
+    if (s.startsWith('SELECT COUNT(*)::int AS total_count FROM ai_sessions WHERE ')) {
+      const userId = params[0];
+      let list = Array.from(this.aiSessions.values()).filter((sess) => sess.user_id === userId);
+      if (params.length > 1) {
+        const needle = String(params[1] || '').slice(1, -1).toLowerCase();
+        list = list.filter((sess) =>
+          sess.title.toLowerCase().includes(needle) || String(sess.skill || '').toLowerCase().includes(needle)
+        );
+      }
+      return { rowCount: 1, rows: [{ total_count: list.length }] };
+    }
+
+    if (s.startsWith('SELECT id, user_id, title, skill, question_count, summary_markdown, follow_up_email, share_token, is_shared, started_at, last_activity_at, created_at, updated_at FROM ai_sessions WHERE user_id = $1 AND id = $2')) {
+      const [userId, sessionId] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      return { rowCount: 1, rows: [{ ...sess }] };
+    }
+
+    if (s.startsWith('SELECT id, user_id, title, share_token, is_shared FROM ai_sessions WHERE user_id = $1 AND id = $2')) {
+      const [userId, sessionId] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      return { rowCount: 1, rows: [{ id: sess.id, user_id: sess.user_id, title: sess.title, share_token: sess.share_token, is_shared: sess.is_shared }] };
+    }
+
+    if (s.startsWith('SELECT id, user_id, title, skill, question_count, summary_markdown, follow_up_email, share_token, is_shared, started_at, last_activity_at, created_at, updated_at FROM ai_sessions WHERE ')) {
+      const userId = params[0];
+      const limit = Number(params[params.length - 2]);
+      const offset = Number(params[params.length - 1]);
+      let list = Array.from(this.aiSessions.values()).filter((sess) => sess.user_id === userId);
+      if (params.length > 3) {
+        const needle = String(params[1] || '').slice(1, -1).toLowerCase();
+        list = list.filter((sess) =>
+          sess.title.toLowerCase().includes(needle) || String(sess.skill || '').toLowerCase().includes(needle)
+        );
+      }
+      list.sort((a, b) => Date.parse(b.last_activity_at) - Date.parse(a.last_activity_at));
+      const paged = list.slice(offset, offset + limit).map((sess) => ({ ...sess }));
+      return { rowCount: paged.length, rows: paged };
+    }
+
+    if (s.startsWith('UPDATE ai_sessions SET title = $3, is_shared = $4, share_token = $5')) {
+      const [userId, sessionId, title, isShared, shareToken] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      sess.title = title;
+      sess.is_shared = Boolean(isShared);
+      sess.share_token = shareToken || null;
+      sess.updated_at = new Date().toISOString();
+      return { rowCount: 1, rows: [{ ...sess }] };
+    }
+
+    if (s.startsWith('UPDATE ai_sessions SET summary_markdown = $3, follow_up_email = $4')) {
+      const [userId, sessionId, summaryMarkdown, followUpEmail] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      sess.summary_markdown = summaryMarkdown;
+      sess.follow_up_email = followUpEmail;
+      sess.updated_at = new Date().toISOString();
+      return { rowCount: 1, rows: [{ ...sess }] };
+    }
+
+    if (s.startsWith('SELECT id FROM ai_sessions WHERE user_id = $1 AND id = $2')) {
+      const [userId, sessionId] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      return { rowCount: 1, rows: [{ id: sess.id }] };
+    }
+
+    if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 AND session_id = $2 RETURNING content_bytes')) {
+      const [userId, sessionId] = params;
+      const deletedRows = [];
+      for (const [reqId, item] of this.aiHistoryItems.entries()) {
+        if (item.user_id === userId && item.session_id === sessionId) {
+          this.aiHistoryItems.delete(reqId);
+          deletedRows.push({ content_bytes: item.content_bytes });
+        }
+      }
+      return { rowCount: deletedRows.length, rows: deletedRows };
+    }
+
+    if (s.startsWith('UPDATE ai_history_items SET session_id = NULL')) {
+      const [userId, sessionId] = params;
+      for (const item of this.aiHistoryItems.values()) {
+        if (item.user_id === userId && item.session_id === sessionId) {
+          item.session_id = null;
+        }
+      }
+      return { rowCount: 1, rows: [] };
+    }
+
+    if (s.startsWith('DELETE FROM ai_sessions WHERE user_id = $1 AND id = $2')) {
+      const [userId, sessionId] = params;
+      const sess = this.aiSessions.get(sessionId);
+      if (!sess || sess.user_id !== userId) return { rowCount: 0, rows: [] };
+      this.aiSessions.delete(sessionId);
+      return { rowCount: 1, rows: [] };
+    }
+
+    if (s.startsWith('SELECT id, title, skill, question_count, summary_markdown, follow_up_email, started_at, last_activity_at FROM ai_sessions WHERE share_token = $1 AND is_shared = TRUE')) {
+      const token = params[0];
+      for (const sess of this.aiSessions.values()) {
+        if (sess.is_shared && sess.share_token === token) {
+          return { rowCount: 1, rows: [{ ...sess }] };
+        }
+      }
+      return { rowCount: 0, rows: [] };
     }
 
     if (s.startsWith('DELETE FROM ai_history_items WHERE user_id = $1 RETURNING content_bytes')) {
@@ -864,6 +1025,11 @@ class InMemoryPgPool {
     if (starredMatch) {
       const val = Boolean(params[Number(starredMatch[1]) - 1]);
       items = items.filter((it) => Boolean(it.is_starred) === val);
+    }
+    const sessionMatch = normalizedSql.match(/session_id = \$(\d+)/);
+    if (sessionMatch) {
+      const val = params[Number(sessionMatch[1]) - 1];
+      items = items.filter((it) => it.session_id === val);
     }
     const fromMatch = normalizedSql.match(/created_at >= \$(\d+)/);
     if (fromMatch) {
