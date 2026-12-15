@@ -31,15 +31,34 @@ const CANONICAL_PLAN_FEATURES = Object.freeze({
 });
 
 const PLAN_DEFAULT_QUOTAS = Object.freeze({
-  free: Object.freeze({ monthlyQuestions: 5, lifetimeLimit: true }),
-  pro: Object.freeze({ monthlyQuestions: 500, lifetimeLimit: false }),
-  team: Object.freeze({ monthlyQuestions: 2000, lifetimeLimit: false }),
+  free: Object.freeze({
+    monthlyQuestions: 5,
+    lifetimeLimit: true,
+    storageLimitBytes: 1048576,
+    unlimited: false,
+  }),
+  pro: Object.freeze({
+    monthlyQuestions: 500,
+    lifetimeLimit: false,
+    storageLimitBytes: 26214400,
+    unlimited: false,
+  }),
+  team: Object.freeze({
+    monthlyQuestions: 2000,
+    lifetimeLimit: false,
+    storageLimitBytes: 104857600,
+    unlimited: false,
+  }),
 });
 
 function getDefaultQuotaForPlan(planCode) {
   const normalized = typeof planCode === 'string' ? planCode.trim().toLowerCase() : 'free';
   const preset = PLAN_DEFAULT_QUOTAS[normalized] || PLAN_DEFAULT_QUOTAS.free;
   return { ...preset };
+}
+
+function getStorageLimitBytesForPlan(planCode) {
+  return getDefaultQuotaForPlan(planCode).storageLimitBytes;
 }
 
 function createFreeFeatureMap() {
@@ -68,6 +87,7 @@ module.exports = {
   CANONICAL_PLAN_FEATURES,
   PLAN_DEFAULT_QUOTAS,
   getDefaultQuotaForPlan,
+  getStorageLimitBytesForPlan,
   createFreeFeatureMap,
   createPaidFeatureMap,
   normalizeCanonicalFeatures,

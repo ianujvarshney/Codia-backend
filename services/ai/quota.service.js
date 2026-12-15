@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { withTransaction } = require('../../db/pool');
 const { getDefaultQuotaForPlan } = require('../entitlements/feature-catalog');
 const { resolveEffectiveEntitlementState } = require('../entitlements/entitlement.service');
+const { getActiveOfferBonuses } = require('../entitlements/offer-bonus.service');
 
 const PREMIUM_AI_FEATURES = new Set([
   'screenshot_ocr',
@@ -19,7 +20,7 @@ const ALLOWED_REQUEST_FEATURES = new Set([
   'meeting_recap',
 ]);
 
-function resolveQuotaSnapshot({ planCode, entitlementRow, balanceRow, nowMs, config }) {
+function resolveQuotaSnapshot({ planCode, entitlementRow, balanceRow, bonusQuestions = 0, nowMs, config }) {
   const effective = resolveEffectiveEntitlementState(
     entitlementRow || null,
     nowMs,
@@ -32,9 +33,11 @@ function resolveQuotaSnapshot({ planCode, entitlementRow, balanceRow, nowMs, con
 
   const resolvedPlan = paidEligible ? effective.plan : 'free';
   const defaultQuota = getDefaultQuotaForPlan(resolvedPlan);
-  const limit = Number.isFinite(Number(effective.quota?.monthlyQuestions)) && Number(effective.quota.monthlyQuestions) > 0
+  const baseLimit = Number.isFinite(Number(effective.quota?.monthlyQuestions)) && Number(effective.quota.monthlyQuestions) > 0
     ? Math.trunc(Number(effective.quota.monthlyQuestions))
     : defaultQuota.monthlyQuestions;
+  const normalizedBonusQuestions = Math.max(0, Math.trunc(Number(bonusQuestions) || 0));
+  const limit = baseLimit + normalizedBonusQuestions;
 
   const used = resolvedPlan === 'free'
     ? Math.max(0, Number(balanceRow?.free_questions_used ?? balanceRow?.questions_used ?? 0))
@@ -48,6 +51,8 @@ function resolveQuotaSnapshot({ planCode, entitlementRow, balanceRow, nowMs, con
     aiMode: 'managed',
     paidAccess: paidEligible,
     features: effective.features,
+    baseLimit,
+    bonusQuestions: normalizedBonusQuestions,
     limit,
     used,
     remaining,
@@ -159,10 +164,12 @@ function createQuotaService({ pool, config }) {
        WHERE user_id = $1`,
       [userId]
     );
+    const offerBonuses = await getActiveOfferBonuses(pool, userId, nowMs);
 
     const snapshot = resolveQuotaSnapshot({
       entitlementRow: entRes.rows[0] || null,
       balanceRow: balRes.rows[0] || null,
+      bonusQuestions: offerBonuses.bonusQuestions,
       nowMs,
       config,
     });
@@ -172,6 +179,8 @@ function createQuotaService({ pool, config }) {
       status: snapshot.status,
       aiMode: snapshot.aiMode,
       paidAccess: snapshot.paidAccess,
+      baseLimit: snapshot.baseLimit,
+      bonusQuestions: snapshot.bonusQuestions,
       limit: snapshot.limit,
       used: snapshot.used,
       remaining: snapshot.remaining,
@@ -219,10 +228,12 @@ function createQuotaService({ pool, config }) {
          FOR UPDATE`,
         [userId]
       );
+      const offerBonuses = await getActiveOfferBonuses(client, userId, nowMs);
 
       const snapshot = resolveQuotaSnapshot({
         entitlementRow: entRes.rows[0] || null,
         balanceRow: balRes.rows[0] || null,
+        bonusQuestions: offerBonuses.bonusQuestions,
         nowMs,
         config,
       });
