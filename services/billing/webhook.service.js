@@ -7,7 +7,9 @@ const { isValidUuid, reconcileCheckoutAttempt } = require('./checkout-lock.servi
 const {
   createFreeFeatureMap,
   normalizeCanonicalFeatures,
+  getDefaultQuotaForPlan,
 } = require('../entitlements/feature-catalog');
+const { syncCreditBalanceInTx } = require('../ai/quota.service');
 
 class WebhookVerificationError extends Error {
   constructor(code, message, status = 401) {
@@ -550,6 +552,16 @@ function createWebhookService({ pool, config, logger = null }) {
           graceUntil,
         ]
       );
+
+      await syncCreditBalanceInTx({
+        db: client,
+        userId,
+        planCode: entitlementPlanCode,
+        isEntitledWithPlan,
+        monthlyLimit: entitlementQuota?.monthlyQuestions,
+        periodEnd: winningSub.current_period_end ? new Date(winningSub.current_period_end) : null,
+        resetPaidUsage: eventType === 'subscription.renewed' || eventType === 'subscription.plan_changed',
+      });
 
       // Reconcile pending checkout lock ONLY on verified exact UUID match to `metadata.codia_attempt_id`.
       // Missing, malformed, or unrelated subscription events must never clear an unresolved lock.
