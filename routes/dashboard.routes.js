@@ -1,0 +1,120 @@
+'use strict';
+
+const express = require('express');
+const { createRateLimiter } = require('../middleware/rate-limit.middleware');
+const { isValidUuid } = require('../services/billing/checkout-lock.service');
+const { DashboardError } = require('../services/dashboard/history.service');
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function createDashboardRouter({ requireAuth, historyService, preAuthRateLimit }) {
+  const router = express.Router();
+  const ipRateLimit = preAuthRateLimit || createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-ip' });
+  const userRateLimit = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-user' });
+
+  router.get('/overview', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      const overview = await historyService.getDashboardOverview(req.auth.userId, {
+        user: req.user || { id: req.auth.userId, email: req.auth.email || null },
+      });
+      return res.json(overview);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/history', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      const result = await historyService.listHistory(req.auth.userId, req.query || {});
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/history/:requestId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      if (!isValidUuid(req.params.requestId)) {
+        throw new DashboardError('INVALID_REQUEST_ID', 'History requestId must be a valid UUID.', 400);
+      }
+      const item = await historyService.getHistoryItem(req.auth.userId, req.params.requestId);
+      return res.json({ item });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/history/:requestId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      if (!isValidUuid(req.params.requestId)) {
+        throw new DashboardError('INVALID_REQUEST_ID', 'History requestId must be a valid UUID.', 400);
+      }
+      if (!isPlainObject(req.body)) {
+        throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+      }
+      const item = await historyService.updateHistoryItem(req.auth.userId, req.params.requestId, {
+        isStarred: req.body.isStarred,
+      });
+      return res.json({ item });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/history/:requestId', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      if (!isValidUuid(req.params.requestId)) {
+        throw new DashboardError('INVALID_REQUEST_ID', 'History requestId must be a valid UUID.', 400);
+      }
+      const result = await historyService.deleteHistoryItem(req.auth.userId, req.params.requestId);
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.delete('/history', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      const result = await historyService.clearAllHistory(req.auth.userId);
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.patch('/preferences', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      if (!isPlainObject(req.body)) {
+        throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+      }
+      const result = await historyService.updatePreferences(req.auth.userId, {
+        saveHistoryContent: req.body.saveHistoryContent,
+      });
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/offers/redeem', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
+    try {
+      if (!isPlainObject(req.body)) {
+        throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+      }
+      const result = await historyService.redeemOffer(req.auth.userId, {
+        code: req.body.code,
+      });
+      return res.json(result);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  return router;
+}
+
+module.exports = {
+  createDashboardRouter,
+};
