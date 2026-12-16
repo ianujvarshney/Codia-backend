@@ -191,18 +191,32 @@ test('Cloud Resume, Job Description (JD), Persona Setup & Pro Context Injection'
     assert.strictEqual(freeChat.status, 200);
     assert.ok(!capturedUpstreamSystemPrompts.at(-1).includes('Free draft resume secret'));
 
-    // Save resumeFileName + clear resumeText resets resumeFileName
+    // Save resumeFileName + binary PDF -> GET does not bloat with base64 -> download-resume streams exact PDF bytes
+    const samplePdfBytes = Buffer.from('%PDF-1.4\n%codia-test-pdf', 'utf8');
     const withFile = await fetch(`${baseUrl}/v1/dashboard/context`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
       body: JSON.stringify({
         resumeText: 'Anuj Kumar — Staff Engineer built distributed APIs.',
         resumeFileName: 'anuj_cv.pdf',
+        resumeMimeType: 'application/pdf',
+        resumeFileBase64: samplePdfBytes.toString('base64'),
       }),
     });
     assert.strictEqual(withFile.status, 200);
     const withFileBody = await withFile.json();
     assert.strictEqual(withFileBody.context.resumeFileName, 'anuj_cv.pdf');
+    assert.strictEqual(withFileBody.context.hasDownloadableFile, true);
+    assert.strictEqual(withFileBody.context.resumeFileBase64, undefined);
+
+    const dlPdf = await fetch(`${baseUrl}/v1/dashboard/context/download-resume`, {
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(dlPdf.status, 200);
+    assert.strictEqual(dlPdf.headers.get('content-type'), 'application/pdf');
+    assert.match(dlPdf.headers.get('content-disposition') || '', /filename="anuj_cv\.pdf"/);
+    const downloadedPdfBuf = Buffer.from(await dlPdf.arrayBuffer());
+    assert.deepStrictEqual(downloadedPdfBuf, samplePdfBytes);
 
     const clearedResume = await fetch(`${baseUrl}/v1/dashboard/context`, {
       method: 'PATCH',
@@ -211,6 +225,22 @@ test('Cloud Resume, Job Description (JD), Persona Setup & Pro Context Injection'
     });
     assert.strictEqual(clearedResume.status, 200);
     assert.strictEqual((await clearedResume.json()).context.resumeFileName, null);
+
+    // Manual text entry without binary PDF falls back to downloadable .txt
+    await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        resumeText: 'Manual pasted resume highlights',
+        resumeFileName: 'Manual Entry',
+      }),
+    });
+    const dlTxt = await fetch(`${baseUrl}/v1/dashboard/context/download-resume`, {
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(dlTxt.status, 200);
+    assert.match(dlTxt.headers.get('content-type') || '', /text\/plain/);
+    assert.strictEqual(await dlTxt.text(), 'Manual pasted resume highlights');
 
     // POST /v1/dashboard/context/extract-resume extracts text from uploaded TXT/PDF
     const txtExtract = await fetch(`${baseUrl}/v1/dashboard/context/extract-resume`, {

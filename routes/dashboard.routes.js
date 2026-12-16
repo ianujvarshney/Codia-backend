@@ -48,6 +48,22 @@ function createDashboardRouter({ requireAuth, historyService, sessionService = n
         }
       }
     );
+
+    const handleUpsertContext = async (req, res, next) => {
+      try {
+        if (!isPlainObject(req.body)) {
+          throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+        }
+        const result = await contextService.upsertUserAiContext(req.auth.userId, req.body);
+        return res.json(result);
+      } catch (err) {
+        return next(err);
+      }
+    };
+
+    // Allow up to 8mb JSON on /context upserts for optional <=5MB original resumeFileBase64
+    router.put('/context', ipRateLimit, requireAuth, userRateLimit, express.json({ limit: '8mb' }), handleUpsertContext);
+    router.patch('/context', ipRateLimit, requireAuth, userRateLimit, express.json({ limit: '8mb' }), handleUpsertContext);
   }
 
   router.use(express.json({ limit: '128kb' }));
@@ -238,20 +254,17 @@ function createDashboardRouter({ requireAuth, historyService, sessionService = n
       }
     });
 
-    const handleUpsertContext = async (req, res, next) => {
+    router.get('/context/download-resume', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
       try {
-        if (!isPlainObject(req.body)) {
-          throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
-        }
-        const result = await contextService.upsertUserAiContext(req.auth.userId, req.body);
-        return res.json(result);
+        const { buffer, fileName, mimeType } = await contextService.getDownloadableResume(req.auth.userId);
+        res.setHeader('Content-Type', mimeType);
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.setHeader('Content-Length', String(buffer.length));
+        return res.status(200).send(buffer);
       } catch (err) {
         return next(err);
       }
-    };
-
-    router.put('/context', ipRateLimit, requireAuth, userRateLimit, handleUpsertContext);
-    router.patch('/context', ipRateLimit, requireAuth, userRateLimit, handleUpsertContext);
+    });
 
     router.delete('/context', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
       try {

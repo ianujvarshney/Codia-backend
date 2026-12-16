@@ -1007,17 +1007,19 @@ class InMemoryPgPool {
       return { rowCount: 1, rows: [{ total_sessions: total }] };
     }
 
-    if (s.startsWith('SELECT user_id, resume_text, resume_file_name, job_description, target_role, company_name, persona_style, custom_instructions, is_enabled, updated_at FROM user_ai_context WHERE user_id = $1')) {
+    if (s.startsWith('SELECT user_id, resume_text, resume_file_name, resume_mime_type, resume_file_base64, job_description, target_role, company_name, persona_style, custom_instructions, is_enabled, updated_at FROM user_ai_context WHERE user_id = $1')) {
       const row = this.userAiContext.get(params[0]);
       return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
     }
 
     if (s.startsWith('INSERT INTO user_ai_context')) {
-      const [userId, resumeText, resumeFileName, jobDescription, targetRole, companyName, personaStyle, customInstructions, isEnabled] = params;
+      const [userId, resumeText, resumeFileName, resumeMimeType, resumeFileBase64, jobDescription, targetRole, companyName, personaStyle, customInstructions, isEnabled] = params;
       const row = {
         user_id: userId,
         resume_text: resumeText,
         resume_file_name: resumeFileName || null,
+        resume_mime_type: resumeMimeType || null,
+        resume_file_base64: resumeFileBase64 || null,
         job_description: jobDescription,
         target_role: targetRole,
         company_name: companyName,
