@@ -6,6 +6,7 @@ const MAX_RESUME_CHARS = 24_000;
 const MAX_JD_CHARS = 16_000;
 const MAX_INSTRUCTIONS_CHARS = 4_000;
 const MAX_META_CHARS = 120;
+const MAX_FILENAME_CHARS = 180;
 
 const ALLOWED_PERSONA_STYLES = new Set([
   'concise_bullets',
@@ -24,6 +25,7 @@ const PERSONA_GUIDANCE = Object.freeze({
 function createEmptyContextResponse() {
   return {
     resumeText: '',
+    resumeFileName: null,
     jobDescription: '',
     targetRole: null,
     companyName: null,
@@ -46,6 +48,7 @@ function mapContextRow(row) {
   }
   return {
     resumeText: row.resume_text || '',
+    resumeFileName: row.resume_file_name || null,
     jobDescription: row.job_description || '',
     targetRole: row.target_role || null,
     companyName: row.company_name || null,
@@ -112,7 +115,7 @@ function buildCloudContextInstruction(ctx) {
 function createContextService({ pool }) {
   async function getUserAiContext(userId) {
     const res = await pool.query(
-      `SELECT user_id, resume_text, job_description, target_role, company_name,
+      `SELECT user_id, resume_text, resume_file_name, job_description, target_role, company_name,
               persona_style, custom_instructions, is_enabled, updated_at
        FROM user_ai_context
        WHERE user_id = $1`,
@@ -127,6 +130,7 @@ function createContextService({ pool }) {
     const existing = (await getUserAiContext(userId)).context;
 
     const resumeText = validateTextField(payload.resumeText, 'resumeText', MAX_RESUME_CHARS);
+    const resumeFileName = validateTextField(payload.resumeFileName, 'resumeFileName', MAX_FILENAME_CHARS);
     const jobDescription = validateTextField(payload.jobDescription, 'jobDescription', MAX_JD_CHARS);
     const customInstructions = validateTextField(payload.customInstructions, 'customInstructions', MAX_INSTRUCTIONS_CHARS);
     const targetRole = validateTextField(payload.targetRole, 'targetRole', MAX_META_CHARS);
@@ -153,6 +157,10 @@ function createContextService({ pool }) {
     }
 
     const nextResume = resumeText !== undefined ? resumeText : existing.resumeText;
+    let nextResumeFileName = resumeFileName !== undefined ? (resumeFileName || null) : existing.resumeFileName;
+    if (nextResume === '') {
+      nextResumeFileName = null;
+    }
     const nextJd = jobDescription !== undefined ? jobDescription : existing.jobDescription;
     const nextInstructions = customInstructions !== undefined ? customInstructions : existing.customInstructions;
     const nextRole = targetRole !== undefined ? (targetRole || null) : existing.targetRole;
@@ -160,12 +168,13 @@ function createContextService({ pool }) {
 
     const res = await pool.query(
       `INSERT INTO user_ai_context (
-         user_id, resume_text, job_description, target_role, company_name,
+         user_id, resume_text, resume_file_name, job_description, target_role, company_name,
          persona_style, custom_instructions, is_enabled, updated_at
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
        ON CONFLICT (user_id) DO UPDATE
          SET resume_text = EXCLUDED.resume_text,
+             resume_file_name = EXCLUDED.resume_file_name,
              job_description = EXCLUDED.job_description,
              target_role = EXCLUDED.target_role,
              company_name = EXCLUDED.company_name,
@@ -173,9 +182,9 @@ function createContextService({ pool }) {
              custom_instructions = EXCLUDED.custom_instructions,
              is_enabled = EXCLUDED.is_enabled,
              updated_at = NOW()
-       RETURNING user_id, resume_text, job_description, target_role, company_name,
+       RETURNING user_id, resume_text, resume_file_name, job_description, target_role, company_name,
                  persona_style, custom_instructions, is_enabled, updated_at`,
-      [userId, nextResume, nextJd, nextRole, nextCompany, personaStyle, nextInstructions, isEnabled]
+      [userId, nextResume, nextResumeFileName, nextJd, nextRole, nextCompany, personaStyle, nextInstructions, isEnabled]
     );
 
     return {

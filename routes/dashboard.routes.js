@@ -4,6 +4,7 @@ const express = require('express');
 const { createRateLimiter } = require('../middleware/rate-limit.middleware');
 const { isValidUuid } = require('../services/billing/checkout-lock.service');
 const { DashboardError } = require('../services/dashboard/history.service');
+const { parseResumeBuffer } = require('../services/dashboard/resume-parser.service');
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -13,6 +14,43 @@ function createDashboardRouter({ requireAuth, historyService, sessionService = n
   const router = express.Router();
   const ipRateLimit = preAuthRateLimit || createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-ip' });
   const userRateLimit = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'dashboard-user' });
+
+  if (contextService) {
+    // Allow larger base64 payloads strictly for PDF/DOCX resume text extraction
+    router.post(
+      '/context/extract-resume',
+      ipRateLimit,
+      requireAuth,
+      userRateLimit,
+      express.json({ limit: '15mb' }),
+      async (req, res, next) => {
+        try {
+          if (!isPlainObject(req.body)) {
+            throw new DashboardError('INVALID_PAYLOAD', 'Request body must be a JSON object.', 400);
+          }
+          const rawB64 = typeof req.body.dataBase64 === 'string' ? req.body.dataBase64.trim() : '';
+          if (!rawB64) {
+            throw new DashboardError('INVALID_PAYLOAD', 'dataBase64 is required.', 400);
+          }
+          const commaIdx = rawB64.indexOf(',');
+          const pureBase64 = commaIdx !== -1 && rawB64.slice(0, commaIdx).includes('base64')
+            ? rawB64.slice(commaIdx + 1)
+            : rawB64;
+          const buffer = Buffer.from(pureBase64, 'base64');
+          const extracted = await parseResumeBuffer({
+            buffer,
+            fileName: req.body.fileName,
+            mimeType: req.body.mimeType,
+          });
+          return res.json(extracted);
+        } catch (err) {
+          return next(err);
+        }
+      }
+    );
+  }
+
+  router.use(express.json({ limit: '128kb' }));
 
   router.get('/overview', ipRateLimit, requireAuth, userRateLimit, async (req, res, next) => {
     try {

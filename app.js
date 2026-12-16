@@ -52,7 +52,7 @@ function createApp({ config, pool, services = {} }) {
   // Mount raw-body webhook route BEFORE express.json() so HMAC verifies exact incoming bytes
   app.use('/v1/webhooks', createWebhookRouter({ webhookService }));
 
-  // Mount /v1/ai with its own bounded 6mb JSON limit for optional screenshots, keeping billing/auth strict at 32kb
+  // Mount /v1/ai with its own bounded 6mb JSON limit for optional screenshots
   app.use('/v1/ai', createAiRouter({
     requireAuth,
     quotaService,
@@ -63,12 +63,7 @@ function createApp({ config, pool, services = {} }) {
     logger,
   }));
 
-  app.use(express.json({ limit: '32kb' }));
-
-  app.use('/health', createHealthRouter());
-  app.use('/v1/auth', createAuthRouter({ requireAuth, preAuthRateLimit }));
-  app.use('/v1/billing', createBillingRouter({ config, pool, requireAuth, dodoClient, preAuthRateLimit, logger }));
-  app.use('/v1/entitlements', createEntitlementRouter({ requireAuth, entitlementService, preAuthRateLimit }));
+  // Mount /v1/dashboard before global 32kb parser so /context accepts full 44k context and /context/extract-resume accepts PDF/DOCX payloads
   app.use('/v1/dashboard', createDashboardRouter({
     requireAuth,
     historyService,
@@ -76,6 +71,13 @@ function createApp({ config, pool, services = {} }) {
     contextService,
     preAuthRateLimit,
   }));
+
+  app.use(express.json({ limit: '32kb' }));
+
+  app.use('/health', createHealthRouter());
+  app.use('/v1/auth', createAuthRouter({ requireAuth, preAuthRateLimit }));
+  app.use('/v1/billing', createBillingRouter({ config, pool, requireAuth, dodoClient, preAuthRateLimit, logger }));
+  app.use('/v1/entitlements', createEntitlementRouter({ requireAuth, entitlementService, preAuthRateLimit }));
   app.use('/v1/public', createPublicRouter({ sessionService, preAuthRateLimit }));
 
   app.use((_req, res) => {
