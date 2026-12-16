@@ -1,9 +1,28 @@
 'use strict';
 
 const path = require('node:path');
-const pdfParse = require('pdf-parse');
+const pdfParsePkg = require('pdf-parse');
 const mammoth = require('mammoth');
 const { DashboardError } = require('./history.service');
+
+async function extractPdfText(buffer) {
+  if (typeof pdfParsePkg === 'function') {
+    const res = await pdfParsePkg(buffer);
+    return res?.text || '';
+  }
+  if (typeof pdfParsePkg?.PDFParse === 'function') {
+    const parser = new pdfParsePkg.PDFParse({ data: buffer });
+    try {
+      const res = await parser.getText();
+      return res?.text || '';
+    } finally {
+      if (typeof parser.destroy === 'function') {
+        await parser.destroy().catch(() => {});
+      }
+    }
+  }
+  throw new Error('pdf-parse parser unavailable');
+}
 
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 const MAX_RESUME_CHARS = 24_000;
@@ -74,8 +93,7 @@ async function parseResumeBuffer({ buffer, fileName, mimeType = '' }) {
 
   try {
     if (ext === '.pdf') {
-      const pdfData = await withTimeout(pdfParse(buffer), PARSE_TIMEOUT_MS, 'PDF text extraction timed out.');
-      rawText = pdfData?.text || '';
+      rawText = await withTimeout(extractPdfText(buffer), PARSE_TIMEOUT_MS, 'PDF text extraction timed out.');
     } else if (ext === '.docx') {
       const docxResult = await withTimeout(
         mammoth.extractRawText({ buffer }),
