@@ -8,12 +8,12 @@
     "node": ">=20.0.0"
   },
   "scripts": {
+    "start": "node db/migrate.js && node server.js",
     "dev": "node server.js",
     "migrate": "node db/migrate.js",
     "test": "node --test tests/*.test.js"
   },
   "dependencies": {
-    "codia": "file:../Codia",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "jose": "^5.9.6",
