@@ -191,6 +191,84 @@ test('Cloud Resume, Job Description (JD), Persona Setup & Pro Context Injection'
     assert.strictEqual(freeChat.status, 200);
     assert.ok(!capturedUpstreamSystemPrompts.at(-1).includes('Free draft resume secret'));
 
+    // Save resumeFileName + binary PDF -> GET does not bloat with base64 -> download-resume streams exact PDF bytes
+    const samplePdfBytes = Buffer.from('%PDF-1.4\n%codia-test-pdf', 'utf8');
+    const withFile = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        resumeText: 'Anuj Kumar — Staff Engineer built distributed APIs.',
+        resumeFileName: 'anuj_cv.pdf',
+        resumeMimeType: 'application/pdf',
+        resumeFileBase64: samplePdfBytes.toString('base64'),
+      }),
+    });
+    assert.strictEqual(withFile.status, 200);
+    const withFileBody = await withFile.json();
+    assert.strictEqual(withFileBody.context.resumeFileName, 'anuj_cv.pdf');
+    assert.strictEqual(withFileBody.context.hasDownloadableFile, true);
+    assert.strictEqual(withFileBody.context.resumeFileBase64, undefined);
+
+    const dlPdf = await fetch(`${baseUrl}/v1/dashboard/context/download-resume`, {
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(dlPdf.status, 200);
+    assert.strictEqual(dlPdf.headers.get('content-type'), 'application/pdf');
+    assert.match(dlPdf.headers.get('content-disposition') || '', /filename="anuj_cv\.pdf"/);
+    const downloadedPdfBuf = Buffer.from(await dlPdf.arrayBuffer());
+    assert.deepStrictEqual(downloadedPdfBuf, samplePdfBytes);
+
+    const clearedResume = await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({ resumeText: '' }),
+    });
+    assert.strictEqual(clearedResume.status, 200);
+    assert.strictEqual((await clearedResume.json()).context.resumeFileName, null);
+
+    // Manual text entry without binary PDF falls back to downloadable .txt
+    await fetch(`${baseUrl}/v1/dashboard/context`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        resumeText: 'Manual pasted resume highlights',
+        resumeFileName: 'Manual Entry',
+      }),
+    });
+    const dlTxt = await fetch(`${baseUrl}/v1/dashboard/context/download-resume`, {
+      headers: { Authorization: 'Bearer token-pro' },
+    });
+    assert.strictEqual(dlTxt.status, 200);
+    assert.match(dlTxt.headers.get('content-type') || '', /text\/plain/);
+    assert.strictEqual(await dlTxt.text(), 'Manual pasted resume highlights');
+
+    // POST /v1/dashboard/context/extract-resume extracts text from uploaded TXT/PDF
+    const txtExtract = await fetch(`${baseUrl}/v1/dashboard/context/extract-resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        fileName: 'anuj_resume.txt',
+        mimeType: 'text/plain',
+        dataBase64: Buffer.from('Anuj Kumar\nSenior Engineer with 6 years Node.js experience', 'utf8').toString('base64'),
+      }),
+    });
+    assert.strictEqual(txtExtract.status, 200);
+    const txtJson = await txtExtract.json();
+    assert.strictEqual(txtJson.fileName, 'anuj_resume.txt');
+    assert.ok(txtJson.resumeText.includes('Senior Engineer'));
+
+    const badExt = await fetch(`${baseUrl}/v1/dashboard/context/extract-resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer token-pro' },
+      body: JSON.stringify({
+        fileName: 'malware.exe',
+        mimeType: 'application/octet-stream',
+        dataBase64: Buffer.from('hello world test content 12345', 'utf8').toString('base64'),
+      }),
+    });
+    assert.strictEqual(badExt.status, 400);
+    assert.strictEqual((await badExt.json()).error.code, 'UNSUPPORTED_FILE_TYPE');
+
     // Delete context resets cleanly
     const delRes = await fetch(`${baseUrl}/v1/dashboard/context`, {
       method: 'DELETE',
