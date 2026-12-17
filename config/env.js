@@ -206,12 +206,32 @@ function loadConfig(env = process.env) {
     : 'claude-haiku-5-5';
   const aiRequestTimeoutMs = parsePositiveInt(env.AI_REQUEST_TIMEOUT_MS, 'AI_REQUEST_TIMEOUT_MS', 45000);
 
+  const dbKeepAliveEnabled = String(env.DB_KEEPALIVE_ENABLED ?? 'true').trim().toLowerCase() !== 'false' &&
+    String(env.DB_KEEPALIVE_ENABLED ?? 'true').trim() !== '0';
+  const dbKeepAliveIntervalHours = parsePositiveInt(
+    env.DB_KEEPALIVE_INTERVAL_HOURS,
+    'DB_KEEPALIVE_INTERVAL_HOURS',
+    72
+  );
+  if (dbKeepAliveIntervalHours <= 24 || dbKeepAliveIntervalHours > 144) {
+    throw new Error('DB_KEEPALIVE_INTERVAL_HOURS must be between 25 and 144 hours (not daily, strictly under 7 days)');
+  }
+  const supabaseRestKey = (
+    (typeof env.SUPABASE_SERVICE_ROLE_KEY === 'string' && env.SUPABASE_SERVICE_ROLE_KEY.trim()) ||
+    (typeof env.SUPABASE_ANON_KEY === 'string' && env.SUPABASE_ANON_KEY.trim()) ||
+    ''
+  ) || null;
+
   return Object.freeze({
     nodeEnv,
     port,
     trustProxy,
     allowedOrigins,
     databaseUrl,
+    dbKeepAlive: Object.freeze({
+      enabled: dbKeepAliveEnabled,
+      intervalHours: dbKeepAliveIntervalHours,
+    }),
     ai: Object.freeze({
       geminiApiKey,
       anthropicApiKey,
@@ -224,6 +244,7 @@ function loadConfig(env = process.env) {
       issuer: `${supabaseUrl}/auth/v1`,
       jwksUri: `${supabaseUrl}/auth/v1/.well-known/jwks.json`,
       audience: supabaseJwtAudience,
+      restKey: supabaseRestKey,
     }),
     dodo: Object.freeze({
       environment: dodoEnv,
